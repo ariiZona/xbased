@@ -38,6 +38,11 @@ static bool amd_vb(const HleDriver *d)
            !(d->drv.driverID == VK_DRIVER_ID_MESA_RADV && d->legacy_vattr);
 }
 
+static bool moltenvk(const HleDriver *d)
+{
+    return d->drv.driverID == VK_DRIVER_ID_MOLTENVK;
+}
+
 /* AMD's own drivers (Windows' and AMDVLK), not Mesa's RADV */
 static bool amd_own(const HleDriver *d)
 {
@@ -66,6 +71,12 @@ static const HleQuirk k_quirks[] = {
      * Radeon 890M, 24.8.1, Azurik's training room, #548): an access violation
      * inside vkCreateGraphicsPipelines linking a pipeline from its libraries */
     { HLE_QUIRK_NO_GPL, "no_gpl", amd_own },
+    /* MoltenVK 1.4.2 (Radeon Pro 5300M, macOS 15, 2026-11-21): MVKImage.mm's
+     * deferred acquire signal is encoded into a nil command buffer (see
+     * quirks.h); found while Halo 2 froze now and then at Cairo Station's
+     * intro (the GPU short of a submitted value, 4 submits pending, no
+     * error), that freeze not reproduced since nor tied to it. */
+    { HLE_QUIRK_ACQUIRE_FENCE, "acquire_fence", moltenvk },
 #ifdef XBASED_DOZEN
     /* Dozen on the Xbox Series X (another emulator's findings on the
      * console, 2026): E_INVALIDARG for an input element's AlignedByteOffset

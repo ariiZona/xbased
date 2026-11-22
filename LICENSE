@@ -51,7 +51,8 @@ above:
 - The libraries the executables are built with: SDL3, Zydis and Zycore,
   glslang, volk, SPIRV-Reflect, nv2a_vsh_cpu, libchdr with its LZMA SDK and
   zstd decoders, xxHash, libslirp, zlib, and on Windows the LLVM C++ runtime
-  (libc++, compiler-rt) and winpthreads. Their licenses are in licenses/.
+  (libc++, compiler-rt) and winpthreads, and on macOS MoltenVK
+  (Apache-2.0). Their licenses are in licenses/.
 - A disc in a PC drive is read through GDOX's drive code
   (https://gdox.korze.org, https://github.com/korzewarrior/gdox), CC0 1.0
   (licenses/gdox.license.txt), with xbased's own hashes in its place

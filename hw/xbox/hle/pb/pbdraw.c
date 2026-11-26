@@ -6086,6 +6086,9 @@ static uint32_t attr_comp(uint32_t fmt)
  * halves). */
 static uint32_t attr_comp(uint32_t fmt)
 {
+    if (g_hle_vattr_align4) {
+        return 4;                           /* Metal (MoltenVK): every attribute at a multiple of 4 */
+    }
 #endif
     switch (fmt & 0xF) {
     case 0: case 4: return 1;               /* UB_D3D, UB_OGL */
@@ -6280,7 +6283,7 @@ static void draw_arrays(void)
 #ifdef XBASED_DOZEN
         if (src && hle_quirk(HLE_QUIRK_VB_ALIGN | HLE_QUIRK_VB_ALIGN4) && vb_misaligned(&d, b, base[b])) {
 #else
-        if (src && hle_quirk(HLE_QUIRK_VB_ALIGN) && vb_misaligned(&d, b, base[b])) {
+        if (src && (hle_quirk(HLE_QUIRK_VB_ALIGN) || g_hle_vattr_align4) && vb_misaligned(&d, b, base[b])) {
 #endif
             if (!vb_realign(&d, b, src, from, len, st ? hi - lo + 1 : 1)) {
                 skip(SK_DRAW_ARRAYS_ARENA);
@@ -6313,24 +6316,13 @@ static void draw_arrays(void)
         }
     }
     uint32_t pt = g_pd.prim;
-#ifdef XBASED_DOZEN
     /* One run of vertices in order, of a primitive Vulkan draws as it is
-     * (quads, line loops and fans as lists are converted): a draw without
-     * indices. The back end joins such strips into one draw (vk/batch.c):
-     * Blinx draws its snowy town as ~17k short strips a frame, which as
-     * indexed draws went to the GPU one by one at ~1.7 us each, and the
-     * frame took the GPU 30 ms at 2x (26 fps). */
+     * (quads, line loops and fans as lists where the GPU draws none are
+     * converted): a draw without indices. The back end joins such strips
+     * into one draw (vk/batch.c): Blinx draws its snowy town as ~17k short
+     * strips a frame, which as indexed draws went to the GPU one by one at
+     * ~1.7 us each, and the frame took the GPU 30 ms at 2x (26 fps). */
     if (!joined && hi - lo + 1 == n && !hle_draw_prim_converted(pt)) {
-#else
-    /* One run of vertices in order, of a primitive Vulkan draws as it is
-     * (quads and line loops are converted): a draw without indices. The
-     * back end joins such strips into one draw (vk/batch.c): Blinx draws its
-     * snowy town as ~17k short strips a frame, which as indexed draws went to
-     * the GPU one by one at ~1.7 us each, and the frame took the GPU 30 ms
-     * at 2x (26 fps). */
-    if (!joined && hi - lo + 1 == n && pt != NV2A_PRIM_QUADS && pt != NV2A_PRIM_LINE_LOOP &&
-        pt != HLE_PT_QUADLIST_EDGES && pt != HLE_PT_QUADSTRIP_EDGES) {
-#endif
         bool seq = true;
         for (uint32_t i = 0; i < n && seq; i++) {
             seq = g_pd.idx[i] == lo + i;
@@ -6352,12 +6344,7 @@ static void draw_arrays(void)
         skip(SK_DRAW_ARRAYS_ARENA2);
         return;
     }
-#ifdef XBASED_DOZEN
     if (hle_draw_prim_converted(pt)) {
-#else
-    if (pt == NV2A_PRIM_QUADS || pt == NV2A_PRIM_LINE_LOOP || pt == HLE_PT_QUADLIST_EDGES ||
-        pt == HLE_PT_QUADSTRIP_EDGES) {
-#endif
         for (uint32_t i = 0; i < n; i++) {
             g_pd.idx16[i] = gat ? g_gat_place[g_pd.idx[i] - lo] : (uint16_t)(g_pd.idx[i] - lo);
         }

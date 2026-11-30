@@ -1,5 +1,23 @@
 # xbased changelog
 
+## 1.2.23 (2026-11)
+
+### Fixes
+- Soulcalibur II stayed on a black screen with 720p on (#491). In 720p the
+  game waits for the screen's vertical blank, which starts after line 720,
+  and the emulator counted the video output's lines as in a 480-line mode,
+  never past 524. The count now follows the video mode, 750 lines at 720p
+  and 1125 at 1080i.
+- Max Payne 2: the logos, the legal screen and the movies at the start came
+  out as slanted lines in the 480p widescreen mode (#492). The game decodes
+  them on the CPU into its depth buffer's memory and draws them from there,
+  and the emulator read those rows 5760 bytes apart instead of the 6144 the
+  game uses.
+- Fable: The Lost Chapters had a thin black line across the title screen
+  above 1x (#484). The background is made of tiles whose edges meet a tiny
+  fraction of a pixel apart, which the console's GPU rounds to the same
+  place. 2D draws now round positions the same way, at no cost.
+
 ## 1.2.22 (2026-11)
 
 ### New

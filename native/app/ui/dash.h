@@ -19,9 +19,13 @@ int dash_run(SDL_Window *win, const char *exe);
  * for a state the slot. Settings changed are saved to the files; live (may
  * be NULL), each frame, has the ones being changed, to show at once.
  * QUIT is the menu's Quit to dashboard, EXIT the window closed while the
- * menu was up. */
+ * menu was up, CLOSE its Quit xbased (Interface > Quit from a game: Close
+ * xbased, ui.quit=exit). */
 enum { DASH_INGAME_RESUME, DASH_INGAME_SAVE, DASH_INGAME_LOAD, DASH_INGAME_RESTART, DASH_INGAME_QUIT,
-       DASH_INGAME_EXIT };
+       DASH_INGAME_EXIT, DASH_INGAME_CLOSE };
+/* The exit code of a game closing xbased: the dashboard it came from (one
+ * waiting for it) closes too */
+#define DASH_EXIT_CLOSE 88
 struct Config;
 /* Full screen in the in-game menu (F11, Alt+Enter): this instead of the
  * window's own, when the game's window is inside a frame (win_frame.h) */

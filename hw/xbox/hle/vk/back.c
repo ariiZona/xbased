@@ -953,8 +953,18 @@ static struct {
 
 static bool rtd_surf_ok(HleVkSurf *s)
 {
-    return s && !s->d.parent && hle_surf_ensure(s) && (s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
-           s->layout != VK_IMAGE_LAYOUT_UNDEFINED && s->texel_bytes;
+    return s && !s->d.parent && hle_surf_ensure(s) && s->layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+           s->texel_bytes;
+}
+
+/* A depth surface's file holds its depth aspect, as the image's words (D16
+ * two bytes, the others four: D24 in the low 24 bits, floats as floats) */
+static uint32_t rtd_bytes(const HleVkSurf *s)
+{
+    if (s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
+        return s->texel_bytes;
+    }
+    return s->fmt == VK_FORMAT_D16_UNORM ? 2u : 4u;
 }
 
 /* a host-visible buffer of size bytes */
@@ -984,7 +994,9 @@ static void rtd_copy(VkCommandBuffer cb, HleVkSurf *s, VkBuffer buf, VkDeviceSiz
 {
     hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy r = { .bufferOffset = off,
-                            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                            .imageSubresource = { (s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) ?
+                                                  VK_IMAGE_ASPECT_COLOR_BIT :
+                                                  VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1 },
                             .imageExtent = { s->w, s->h, 1 } };
     T.vkCmdCopyImageToBuffer(cb, s->img, s->general ? VK_IMAGE_LAYOUT_GENERAL : s->layout,
                              buf, 1, &r);
@@ -998,14 +1010,14 @@ static void rtd_snap(uint32_t id)
         return;
     }
     typeof(g_rtd.sn[0]) *e = &g_rtd.sn[g_rtd.nsn];
-    if (!rtd_buf((VkDeviceSize)s->w * s->h * s->texel_bytes, &e->buf, &e->mem)) {
+    if (!rtd_buf((VkDeviceSize)s->w * s->h * rtd_bytes(s), &e->buf, &e->mem)) {
         return;
     }
     e->id = id;
     e->w = s->w;
     e->h = s->h;
     e->fmt = s->fmt;
-    e->bytes = s->texel_bytes;
+    e->bytes = rtd_bytes(s);
     rtd_copy(cb_get(), s, e->buf, 0);
     g_rtd.nsn++;
 }
@@ -1091,12 +1103,12 @@ static bool rtd_record(const HleCmdSwap *c)
             hle_log("xbased-hle-back", "rtdump: %u skipped: %s", g_rtd.ids[i],
                     !s ? "no surface" : s->d.parent ? "a view" :
                     s->layout == VK_IMAGE_LAYOUT_UNDEFINED ? "never written" :
-                    "not a colour image");
+                    "no texel size");
             continue;
         }
         g_rtd.e[g_rtd.ne++] = (typeof(g_rtd.e[0])){ g_rtd.ids[i], s->w, s->h, s->fmt,
-                                                     s->texel_bytes, total };
-        total += (VkDeviceSize)s->w * s->h * s->texel_bytes;
+                                                     rtd_bytes(s), total };
+        total += (VkDeviceSize)s->w * s->h * rtd_bytes(s);
     }
     if (!g_rtd.ne || !rtd_buf(total, &g_rtd.buf, &g_rtd.mem)) {
         g_rtd.ne = 0;
@@ -1420,6 +1432,11 @@ static void cmd_set_rt(const HleCmdSetRt *c)
         close_pass_why(PE_SETRT);
         if (c->rt != g_back.rt) {
             rtd_snap(g_back.rt);
+        }
+        for (unsigned i = 0; c->ds != g_back.ds && g_rtd.active && i < g_rtd.nextra; i++) {
+            if (g_rtd.extra[i] == g_back.ds) {  /* a depth buffer asked for: as each pass leaves it */
+                rtd_snap(g_back.ds);
+            }
         }
         g_back.rt = c->rt;
         g_back.ds = c->ds;
@@ -2192,6 +2209,97 @@ static void cmd_readback(const HleCmdReadback *c)
     }
 }
 
+/* HLE_COPY_BYTES: s's bytes into d's whole, through a buffer, whatever their
+ * formats (an R5G6B5 target and its L8 view: pb/pbdraw.c byte_twin), the
+ * two of one byte size (rows of as many bytes, as many rows). */
+static struct {
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    VkDeviceSize size;
+} g_bytes;
+
+static void copy_bytes(HleVkSurf *s, HleVkSurf *d)
+{
+    const VkDeviceSize n = (VkDeviceSize)s->w * s->h * s->texel_bytes;
+    const char *why = s->d.parent || d->d.parent || s->general || d->general ? "a level or face" :
+                      !(s->aspect & d->aspect & VK_IMAGE_ASPECT_COLOR_BIT) ? "not colour" :
+                      !s->texel_bytes || !d->texel_bytes || s->h != d->h ||
+                      s->w * s->texel_bytes != d->w * d->texel_bytes ? "sizes differ" :
+                      n > (64u << 20) ? "too large" : NULL;
+    if (!why && n > g_bytes.size) {
+        if (g_bytes.buf) {
+            /* (rare: a larger pair) the open recording may hold a copy
+             * through the old buffer: submitted and done before it goes */
+            flush_idle();
+            T.vkDestroyBuffer(g_hvk.dev, g_bytes.buf, NULL);
+            T.vkFreeMemory(g_hvk.dev, g_bytes.mem, NULL);
+            g_bytes.buf = VK_NULL_HANDLE;
+            g_bytes.size = 0;
+        }
+        VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n,
+                                   .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT };
+        VkMemoryRequirements mr;
+        int mt = -1;
+        if (T.vkCreateBuffer(g_hvk.dev, &bci, NULL, &g_bytes.buf) == VK_SUCCESS) {
+            T.vkGetBufferMemoryRequirements(g_hvk.dev, g_bytes.buf, &mr);
+            mt = hle_vk_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        } else {
+            g_bytes.buf = VK_NULL_HANDLE;
+        }
+        VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                     .allocationSize = mt >= 0 ? mr.size : 0, .memoryTypeIndex = (uint32_t)mt };
+        if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &g_bytes.mem) != VK_SUCCESS ||
+            T.vkBindBufferMemory(g_hvk.dev, g_bytes.buf, g_bytes.mem, 0) != VK_SUCCESS) {
+            if (g_bytes.buf) {
+                T.vkDestroyBuffer(g_hvk.dev, g_bytes.buf, NULL);
+                g_bytes.buf = VK_NULL_HANDLE;
+            }
+            why = "no buffer";
+        } else {
+            g_bytes.size = n;
+        }
+    }
+    if (why) {
+        if (g_back.st.copy_skips++ < 8) {
+            hle_log("xbased-hle-back", "byte copy %u -> %u skipped: %s", s->id, d->id, why);
+        }
+        return;
+    }
+    VkCommandBuffer cb = cb_get();
+    hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy rs = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                             .imageExtent = { s->w, s->h, 1 } };
+    T.vkCmdCopyImageToBuffer(cb, s->img, s->layout, g_bytes.buf, 1, &rs);
+    VkMemoryBarrier2 mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                            .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                            .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                            .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                            .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT };
+    VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                            .pMemoryBarriers = &mb };
+    T.vkCmdPipelineBarrier2(cb, &di);
+    hle_surf_transition(cb, d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy rd = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                             .imageExtent = { d->w, d->h, 1 } };
+    T.vkCmdCopyBufferToImage(cb, g_bytes.buf, d->img, d->layout, 1, &rd);
+    /* the next copy writes the buffer after this one read it */
+    VkMemoryBarrier2 mb2 = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                             .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                             .srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT,
+                             .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                             .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT };
+    VkDependencyInfo di2 = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                             .pMemoryBarriers = &mb2 };
+    T.vkCmdPipelineBarrier2(cb, &di2);
+    hle_surf_written(d);
+    g_back.st.copies++;
+    static unsigned s_told;
+    if (s_told++ < 4) {
+        hle_log("xbased-hle-back", "byte copy: surface %u's bytes (%ux%u fmt %d) into %u (%ux%u fmt %d)", s->id,
+                s->w, s->h, (int)s->fmt, d->id, d->w, d->h, (int)d->fmt);
+    }
+}
+
 /* CopyRects between two images: an exact copy when the formats match, else
  * a blit that converts (colour only). Rectangles scale with the images. */
 static void cmd_copy(const HleCmdCopy *c)
@@ -2210,6 +2318,10 @@ static void cmd_copy(const HleCmdCopy *c)
         if (g_back.st.copy_skips++ < 8) {
             hle_log("xbased-hle-back", "copy %u -> %u skipped: %s", c->src, c->dst, why);
         }
+        return;
+    }
+    if (c->resolve == HLE_COPY_BYTES) {
+        copy_bytes(s, d);
         return;
     }
     VkImageCopy2 cr[HLE_CMD_MAX_RECTS];

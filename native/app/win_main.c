@@ -1658,6 +1658,21 @@ static void quit_to_dash(SDL_Window *win, bool asked)
     exit_now(0);
 }
 
+/* the menu's Quit xbased (Interface > Quit from a game: Close xbased): no
+ * dashboard started for a game started on its own, and one waiting for
+ * this game closes too (DASH_EXIT_CLOSE, dash.c wait_child). A launcher
+ * like LaunchBox gets its screen back (#502). */
+static void close_xbased(SDL_Window *win)
+{
+    nc_log("xbased-app", "quit: xbased closes");
+    const bool waited = dash_waiting();
+    if (!g_frame) {
+        give_foreground(true);
+    }
+    SDL_HideWindow(win);
+    exit_now(waited ? DASH_EXIT_CLOSE : 0);
+}
+
 /* The in-game menu: the emulation paused, the menu drawn by the game's own
  * presenter over its picture, blurred (the overlay). Without the overlay:
  * the presenter off the window (its Vulkan surface dropped) while the
@@ -1684,6 +1699,10 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         if (act == DASH_INGAME_QUIT || act == DASH_INGAME_EXIT) {
             fx_out();
             quit_to_dash(win, act == DASH_INGAME_QUIT);
+        }
+        if (act == DASH_INGAME_CLOSE) {
+            fx_out();
+            close_xbased(win);
         }
         if (act == DASH_INGAME_RESTART) {
             fx_out();
@@ -1723,6 +1742,9 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     remove(pic);
     if (act == DASH_INGAME_QUIT || act == DASH_INGAME_EXIT) {
         quit_to_dash(win, act == DASH_INGAME_QUIT);
+    }
+    if (act == DASH_INGAME_CLOSE) {
+        close_xbased(win);
     }
     play_pointer_off();   /* the game doesn't use the mouse; the menu may have shown it */
     nc_auto_resync();

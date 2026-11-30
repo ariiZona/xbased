@@ -571,6 +571,13 @@ void scr_settings(void)
         opt_bool(&l, S_TRANSITIONS, "ui.fx", true, false);
         opt_bool(&l, S_UI_43, "ui.43", false, false);   /* menus in a centered 4:3 area (ui_set_frame43) */
         opt_bool(&l, S_UI_SOUNDS, "ui.sounds", true, false);
+        {
+            /* the game menu's last option: back to the dashboard, or xbased
+             * closed (a launcher like LaunchBox started the game, #502) */
+            static const char *const qv[] = {"dash", "exit"};
+            const char *qn[] = {T(S_QUIT_TO_DASH), T(S_QUIT_CLOSE)};
+            opt_choice(&l, S_QUIT_MODE, "ui.quit", qv, qn, 2, "dash");
+        }
         opt_bool(&l, S_CHECK_UPDATES, "update.check", true, false);
         opt_bool(&l, S_SHOW_HIDDEN, "ui.showhidden", false, false);
         opt_bool(&l, S_CLOCK_12H, "ui.clock12", false, false);

@@ -773,6 +773,56 @@ static bool native_key(const HleSurfDesc *d)
     return false;
 }
 
+static void native_key_add(const HleSurfDesc *d)
+{
+    if (g_nnative < NATIVE_KEYS && !native_key(d)) {
+        g_native[g_nnative].pa = d->pa;
+        g_native[g_nnative].xfmt = d->xfmt;
+        g_native[g_nnative].pitch = d->pitch;
+        g_native[g_nnative].w = d->w;
+        g_native[g_nnative].h = d->h;
+        g_nnative++;
+    }
+}
+
+/* A linear colour target that is another one's bytes read in another format:
+ * the same memory, rows and row length, a texel of another size. Its image
+ * gets the other's only through the memory, at guest resolution, each texel
+ * copied over its whole block when scaled, and filtered there the blocks
+ * stayed: Group S Challenge renders its track's shadow map through a 256 x
+ * 512 R5G6B5 target and samples the same bytes as a 512 x 512 L8 texture,
+ * and its trees' shadows lay on the road as squares a texel wide, where the
+ * console's filtering blends them (#462). Such a view is at guest
+ * resolution from its start, as the console has it, and when made again
+ * (g_native). */
+static const PbObj *byte_twin(const PbObj *o)
+{
+    const HleFmtInfo *fi = o->d.pitch && !o->owner && !o->d.parent ? hle_fmt_info(o->d.xfmt) : NULL;
+    if (!fi || (fi->flags & (HLE_FI_DEPTH | HLE_FI_DXT)) || !fi->bpp) {
+        return NULL;
+    }
+    for (unsigned i = 0; i < g_pd.nobjs; i++) {
+        const PbObj *t = &g_pd.objs[i];
+        const HleFmtInfo *ti = t != o && !t->owner && !t->d.parent && t->d.pa == o->d.pa &&
+                               t->d.pitch == o->d.pitch && t->d.h == o->d.h ? hle_fmt_info(t->d.xfmt) : NULL;
+        if (ti && !(ti->flags & (HLE_FI_DEPTH | HLE_FI_DXT)) && ti->bpp && ti->bpp != fi->bpp &&
+            (uint64_t)t->d.w * ti->bpp == (uint64_t)o->d.w * fi->bpp) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static void obj_rescale(PbObj *o, bool native);
+
+/* A target the size of the display or a multiple of it on both axes (a back
+ * buffer, a supersampled one): never made a view at guest resolution. A
+ * shadow map as large (Group S Challenge's trees', 1024 x 1024) is not one. */
+static bool frame_shaped(const PbObj *o)
+{
+    return g_pd.disp_w && g_pd.disp_h && o->d.w % g_pd.disp_w == 0 && o->d.h % g_pd.disp_h == 0;
+}
+
 /* A target made over the memory of a cube's face after the cube (its own
  * layout: cube_of_targets made views of the targets there then) is one more
  * view of that face, as they are: what it renders is what the cube samples.
@@ -875,6 +925,24 @@ static uint32_t object(uint32_t pa, uint32_t xfmt, uint32_t pitch, uint32_t w, u
     uint32_t olen;
     o->display = coh_len(o, &olen) && coh_display_over(pa, olen);  /* a frame buffer's memory */
     o->shown_seq = o->display ? g_coh_shows : 0;
+    PbObj *twin = !o->display && !frame_shaped(o) ? (PbObj *)byte_twin(o) : NULL;
+    if (twin && !twin->display && !frame_shaped(twin)) {
+        /* both at guest resolution: their bytes go from one image to the
+         * other as they are (rt_first_write) */
+        if (!o->d.native) {
+            o->d.native = true;
+            native_key_add(&o->d);
+            static unsigned s_twins;
+            if (s_twins++ < 8) {
+                hle_log("xbased-hle-pb", "surface %u (%08x %ux%u fmt %02x): surface %u's bytes (%ux%u fmt %02x), "
+                        "at guest resolution", o->id, pa, w, h, xfmt, twin->id, twin->d.w, twin->d.h, twin->d.xfmt);
+            }
+        }
+        if (!twin->d.native && twin != g_pd.rt_obj) {
+            obj_rescale(twin, true);
+            native_key_add(&twin->d);
+        }
+    }
     HleCmdObj *c = begin(HLE_OP_OBJ_CREATE, sizeof(*c));
     c->s = o->d;
     hle_fe_commit();
@@ -1543,6 +1611,17 @@ static void sync_rt(void)
         }
     }
     {
+        /* the twin of a byte view at guest resolution: at it too, made again
+         * before it is bound (object() can't while it is) */
+        PbObj *bo = rt && !ds ? obj_of(rt) : NULL;
+        const PbObj *bt = bo && !bo->d.native && bo != g_pd.rt_obj && !bo->display && !frame_shaped(bo) ?
+                          byte_twin(bo) : NULL;
+        if (bt && bt->d.native) {
+            obj_rescale(bo, true);
+            native_key_add(&bo->d);
+        }
+    }
+    {
         const PbObj *vo = rt && !swz ? obj_of(rt) : NULL;
         g_pd.rt_view_pitch = vo && !vo->d.pitch ? cpitch : 0;
     }
@@ -1633,6 +1712,24 @@ static void rt_first_write(bool full)
         PbObj *o = obj_of(g_pd.rt);
         if (o) {
             coh_first_write(o, full);
+        }
+        /* A byte view whose twin was written since (byte_twin, both at guest
+         * resolution) takes the twin's bytes first, on the GPU, as the
+         * memory they share has them: Group S Challenge clears its tree
+         * shadow maps each frame through their R5G6B5 views and draws the
+         * casters through the L8 ones, and without the clear the shadows of
+         * every frame piled up, the road dark wherever the map reached and
+         * light only past its edges, round the car (#462). */
+        PbObj *t = o && !full && o->d.native ? (PbObj *)byte_twin(o) : NULL;
+        if (t && t->d.native && t->written > o->written) {
+            HleCmdCopy *c = begin(HLE_OP_COPY, sizeof(*c));
+            memset(c, 0, sizeof(*c));
+            c->src = t->id;
+            c->dst = o->id;
+            c->resolve = HLE_COPY_BYTES;
+            hle_fe_commit();
+            o->written = ++g_pd.wseq;
+            coh_drawn(o);
         }
     }
 }
@@ -3560,7 +3657,13 @@ static uint32_t target_part(uint32_t pa, uint32_t code, const HleFmtInfo *fi, ui
      * 640 x 576 back buffer it drew before: the part was copied once, and
      * the movie stayed on its first frame while it played (#197). */
     const bool cpu = src && (coh_mem_newer(src) || obj_written(src));
-    if (!src || !bytes || rel % pitch % bytes || x + w > src->d.w || y + h > src->d.h || !src->written ||
+    /* A part may run past the target's last row: those rows are the
+     * memory's (Evil Dead: A Fistful of Boomstick draws each item's picture
+     * into a 256 x 256 target and samples it from row 4, 256 rows: from
+     * memory alone the inventory showed the item chosen before, its pickup
+     * box an empty black frame, #449). Most of it within the target. */
+    const uint32_t ch = src && y < src->d.h ? MIN(h, src->d.h - y) : 0;
+    if (!src || !bytes || rel % pitch % bytes || x + w > src->d.w || 2 * ch < h || !src->written ||
         (dst && src->written <= dst->written && !cpu)) {
         return dst ? dst->id : 0;           /* the image there is the newer */
     }
@@ -3587,23 +3690,31 @@ static uint32_t target_part(uint32_t pa, uint32_t code, const HleFmtInfo *fi, ui
         }
     }
     const bool whole = w >= dst->d.w && h >= dst->d.h;
+    if (ch < h) {
+        static unsigned s_told;
+        if (s_told++ < 4) {
+            hle_log("xbased-hle-pb", "texture %08x %ux%u: rows %u.. of target %u (%ux%u), %u of them past its end "
+                    "(first 4 logged)", pa, w, h, y, src->id, src->d.w, src->d.h, h - ch);
+        }
+    }
     /* each image with its memory's newer bytes first (coh_first_write: the
-     * CPU's, a copy's; the part's, unless the copy covers all of it) */
+     * CPU's, a copy's; the part's, unless the copy covers all of it: rows
+     * past the target's end stay the memory's) */
     coh_first_write(src, false);
-    coh_first_write(dst, whole);
+    coh_first_write(dst, whole && ch == h);
     HleCmdCopy *c = begin(HLE_OP_COPY, sizeof(*c));
     memset(c, 0, sizeof(*c));
     c->src = src->id;
     c->dst = dst->id;
     c->nrects = 1;
-    c->rect[0] = (HleRect){ (int32_t)x, (int32_t)y, (int32_t)(x + w), (int32_t)(y + h) };
+    c->rect[0] = (HleRect){ (int32_t)x, (int32_t)y, (int32_t)(x + w), (int32_t)(y + ch) };
     hle_fe_commit();
-    hle_mem_written(pa, pitch * h);         /* the image holds the copy, not the memory */
+    hle_mem_written(pa, pitch * ch);        /* the image holds the copy, not the memory */
     if (whole) {
         dst->written = ++g_pd.wseq;
         dst->mem_pitch = 0;
     }
-    obj_gpu_rows(dst, (uint64_t)y + h);
+    obj_gpu_rows(dst, (uint64_t)y + ch);
     coh_drawn(dst);
     return dst->id;
 }
@@ -3885,11 +3996,24 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin)
  * target, A8R8G8B8 or X8R8G8B8 as the NV2A renders, and the texture's format
  * another 8888 order: HLE_DRAW_ORD_*, the back end reading the target's
  * texels in the texture's order (vk/surf.c hle_surf_order_view). 0: the
- * target's own order, or no target (a texture, a z-read: their own bytes). */
+ * target's own order, or no target (a texture, a z-read: their own bytes).
+ * An 8-bit target (B8) read as A8 or AL8: its byte as their channels. Group
+ * S Challenge draws its trees' shadow map (an L8 view of a 16-bit target)
+ * over its car's shadow buffer as A8, alpha-tested, depth 0 where a tree
+ * shades the car; read as luminance, alpha 1 passed everywhere and the car
+ * lost its whole light, paint dark and no highlights. */
 static uint32_t tex_order(unsigned s, uint32_t id)
 {
     uint32_t ord;
     switch (HLE_FMT_CODE(R(NV097_SET_TEXTURE_FORMAT + 64 * s))) {
+    case HLE_XFMT_A8: case HLE_XFMT_LIN_A8:
+    case HLE_XFMT_AL8: case HLE_XFMT_LIN_AL8: {
+        /* an 8-bit target's byte as A8's alpha (white) or AL8's four */
+        const PbObj *o = obj_of(id);
+        const uint32_t f = HLE_FMT_CODE(R(NV097_SET_TEXTURE_FORMAT + 64 * s));
+        return o && !o->owner && (o->d.xfmt == HLE_XFMT_L8 || o->d.xfmt == HLE_XFMT_LIN_L8) ?
+               (f == HLE_XFMT_A8 || f == HLE_XFMT_LIN_A8 ? HLE_DRAW_ORD_A8 : HLE_DRAW_ORD_AL8) : 0;
+    }
     case HLE_XFMT_A8B8G8R8: case HLE_XFMT_LIN_A8B8G8R8:
         ord = HLE_DRAW_ORD_ABGR;
         break;
@@ -4626,6 +4750,191 @@ static void fogc_emit(HleCmdDraw *d)
     }
 }
 
+/* The vertices of the inline draw being emitted: their copy in the arena,
+ * what the draw reads (draw_inline) */
+static struct {
+    uint8_t *dst;
+    uint32_t n, vsize;
+} g_inl;
+
+/* program pr run for one vertex's inputs: its outputs (NV2AOR_*) */
+static void vtx_run(const Nv2aVshProgram *pr, float in[ATTRS][4], float out[13][4])
+{
+    static Nv2aVshCPUFullExecutionState es;
+    Nv2aVshExecutionState st = nv2a_vsh_emu_initialize_full_execution_state(&es);
+    memcpy(es.input_regs, in, sizeof(es.input_regs));
+    memcpy(es.context_regs, g_pd.consts, sizeof(es.context_regs));
+    for (unsigned o = 0; o < 13; o++) {
+        es.output_regs[4 * o + 0] = es.output_regs[4 * o + 1] = es.output_regs[4 * o + 2] = 0.0f;
+        es.output_regs[4 * o + 3] = 1.0f;
+    }
+    nv2a_vsh_emu_execute(&st, (Nv2aVshProgram *)pr);
+    memcpy(out, es.output_regs, 13 * 4 * sizeof(float));
+}
+
+/* A blur's pass over a target of its source's size whose taps (the stages
+ * reading the one texture, d->taps) meet the pixels' centres at texel
+ * centres two texels apart along one axis: each tap reads one texel and
+ * every other one is left out, a comb. The taps move half a texel along
+ * that axis, each then blending two, a box of twice as many texels side by
+ * side. Splinter Cell Pandora Tomorrow blurs its bloom down to 32x32, each
+ * level first from the one twice its size, taps at half texels (a box),
+ * then across itself at 1 and 3 texels, which the pixel centres D3D's
+ * 0.53125 offset gives put on texel centres: the glow round Sam's goggles
+ * came out in stripes a texel apart, where the Series X draws one soft
+ * glow. Inline quads whose texture coordinates the program passes on. */
+static void comb_taps(HleCmdDraw *d, uint64_t prog)
+{
+    const PbObj *rt = g_pd.rt_obj;
+    const unsigned taps = d->taps & 0xFu;
+    const bool strip = g_pd.prim == NV2A_PRIM_TRIANGLE_STRIP;   /* or a quad, a fan (7) */
+    if (!g_inl.dst || g_inl.n != 4 || (g_pd.prim != NV2A_PRIM_QUADS && g_pd.prim != 7u && !strip) || !rt ||
+        __builtin_popcount(taps) < 2) {
+        return;
+    }
+    const unsigned s0 = (unsigned)__builtin_ctz(taps);
+    const PbObj *src = obj_of(d->tex[s0]);
+    if (!src || !src->d.w || !src->d.h || src->d.w != rt->d.w || src->d.h != rt->d.h) {
+        return;
+    }
+    for (unsigned s = 0; s < 4; s++) {
+        if ((taps >> s & 1) && (d->tex[s] != d->tex[s0] || ((R(0x1B14 + 64 * s) >> 24) & 0xF) != 2)) {
+            return;                         /* one texture, bilinear (SET_TEXTURE_FILTER's MAG) */
+        }
+    }
+    const unsigned pi = fogc_prog(prog);
+    if (!g_fogc.p[pi].ok) {
+        return;
+    }
+    float in[4][ATTRS][4], out[4][13][4];
+    for (unsigned v = 0; v < 4; v++) {
+        fogc_inputs(v, g_inl.vsize, in[v]);
+        vtx_run(&g_fogc.p[pi].prog, in[v], out[v]);
+    }
+    /* the corners where they are drawn (the shaders' 1/32 back), one w, a
+     * rectangle over the whole target */
+    float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+    for (unsigned v = 0; v < 4; v++) {
+        if (out[v][NV2AOR_POS][3] != out[0][NV2AOR_POS][3]) {
+            return;
+        }
+        for (unsigned a = 0; a < 2; a++) {
+            lo[a] = MIN(lo[a], out[v][NV2AOR_POS][a] - 0.03125f);
+            hi[a] = MAX(hi[a], out[v][NV2AOR_POS][a] - 0.03125f);
+        }
+    }
+    const float size[2] = { (float)rt->d.w, (float)rt->d.h };
+    for (unsigned a = 0; a < 2; a++) {
+        if (fabsf(lo[a]) > 0.0625f || fabsf(hi[a] - size[a]) > 0.0625f) {
+            return;
+        }
+        for (unsigned v = 0; v < 4; v++) {
+            const float p = out[v][NV2AOR_POS][a] - 0.03125f;
+            if (p != lo[a] && p != hi[a]) {
+                return;
+            }
+        }
+    }
+    unsigned corners = 0;
+    for (unsigned v = 0; v < 4; v++) {
+        const unsigned cx = out[v][NV2AOR_POS][0] - 0.03125f == hi[0];
+        const unsigned cy = out[v][NV2AOR_POS][1] - 0.03125f == hi[1];
+        corners |= 1u << (cx | cy << 1);
+    }
+    const unsigned far = strip ? 3u : 2u;   /* the corner across from the first: the quad covered */
+    if (corners != 0xFu || out[0][NV2AOR_POS][0] == out[far][NV2AOR_POS][0] ||
+        out[0][NV2AOR_POS][1] == out[far][NV2AOR_POS][1]) {
+        return;
+    }
+    /* each tap along each axis: a texel a pixel, the same along the other
+     * axis, and where the first pixel's centre reads (from the first
+     * texel's centre, in texels) */
+    const float unit[2] = { d->tex_lin >> s0 & 1 ? 1.0f : size[0], d->tex_lin >> s0 & 1 ? 1.0f : size[1] };
+    float at[4][2] = { { 0 } };
+    for (unsigned s = 0; s < 4; s++) {
+        for (unsigned a = 0; a < 2 && (taps >> s & 1); a++) {
+            float c_lo = NAN, c_hi = NAN;
+            for (unsigned v = 0; v < 4; v++) {
+                const float c = out[v][NV2AOR_TEX0 + s][a] * unit[a];
+                float *side = out[v][NV2AOR_POS][a] - 0.03125f == lo[a] ? &c_lo : &c_hi;
+                if (!isnan(*side) && *side != c) {
+                    return;
+                }
+                *side = c;
+            }
+            const float rate = (c_hi - c_lo) / (hi[a] - lo[a]);
+            if (fabsf(rate - 1.0f) > 1e-4f) {
+                return;
+            }
+            at[s][a] = c_lo + (0.5f - lo[a]) * rate - 0.5f;
+        }
+    }
+    /* the axis whose taps are at texel centres two texels apart, the other
+     * axis the same for all of them */
+    int axis = -1;
+    for (unsigned a = 0; a < 2 && axis < 0; a++) {
+        int k[4], nk = 0;
+        bool comb = true;
+        for (unsigned s = 0; s < 4 && comb; s++) {
+            if (!(taps >> s & 1)) {
+                continue;
+            }
+            const float r = roundf(at[s][a]);
+            comb = fabsf(at[s][a] - r) < 1e-3f && fabsf(at[s][a ^ 1] - at[s0][a ^ 1]) < 1e-3f;
+            k[nk++] = (int)r;
+        }
+        for (int i = 1; i < nk && comb; i++) {          /* in order, 2 apart */
+            for (int j = i; j > 0 && k[j] < k[j - 1]; j--) {
+                const int t = k[j];
+                k[j] = k[j - 1];
+                k[j - 1] = t;
+            }
+        }
+        for (int i = 1; i < nk && comb; i++) {
+            comb = k[i] - k[i - 1] == 2;
+        }
+        axis = comb ? (int)a : -1;
+    }
+    if (axis < 0) {
+        return;
+    }
+    /* the program passes each tap's coordinates on from its float
+     * attribute (v9 + stage) */
+    for (unsigned s = 0; s < 4; s++) {
+        const unsigned ai = 9 + s;
+        const uint32_t fmt = R(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 4 * ai);
+        if (!(taps >> s & 1)) {
+            continue;
+        }
+        if ((fmt & 0xF) != 2 || ((fmt >> 4) & 0xF) <= (uint32_t)axis || !(d->attr[ai] & 0xFF)) {
+            return;
+        }
+        for (unsigned v = 0; v < 4; v++) {
+            if (out[v][NV2AOR_TEX0 + s][axis] != in[v][ai][axis]) {
+                return;
+            }
+        }
+    }
+    for (unsigned s = 0; s < 4; s++) {
+        if (!(taps >> s & 1)) {
+            continue;
+        }
+        for (unsigned v = 0; v < 4; v++) {
+            uint8_t *p = g_inl.dst + (size_t)v * g_inl.vsize + (d->attr[9 + s] >> 16) + 4u * (unsigned)axis;
+            float f;
+            memcpy(&f, p, 4);
+            f += 0.5f / unit[axis];
+            memcpy(p, &f, 4);
+        }
+    }
+    static unsigned s_told;
+    if (s_told++ < 4) {
+        hle_log("xbased-hle-pb", "blur pass into surface %u (%ux%u): its taps of surface %u two texels apart at "
+                "texel centres, moved half a texel %s (first 4 logged)", rt->id, rt->d.w, rt->d.h, src->id,
+                axis ? "down" : "right");
+    }
+}
+
 /* A program's draw done (draw_prim): its vertices (the joins' separators
  * not), the places its last 6 take; vsize: an inline array's vertex bytes */
 static void fogc_after(uint32_t n, uint32_t vsize)
@@ -4780,6 +5089,9 @@ static void emit(HleCmdDraw *d)
             d->taps |= m;
         }
     }
+    if (!ff && d->taps) {
+        comb_taps(d, prog);
+    }
     state();
     uint32_t zf = (R(NV097_SET_SURFACE_FORMAT) >> 4) & 0xF;
     d->vsh = ff ? ff_program() : prog;
@@ -4881,7 +5193,11 @@ static void draw_inline(void)
     d.nbind = 1;
     d.bind_off[0] = off;
     d.bind_stride[0] = vsize;
+    g_inl.dst = dst;                        /* (comb_taps) */
+    g_inl.n = n;
+    g_inl.vsize = vsize;
     emit(&d);
+    g_inl.dst = NULL;
 }
 
 /* The decode thread, between methods: a guest store waits for `value` (the
@@ -5759,6 +6075,22 @@ void hle_pbd_method(uint32_t m, uint32_t v)
             g_pd.in_draw = true;
             g_pd.ndm = 0;
         } else if (v) {
+            /* A begin with no end since the last one: what was begun is
+             * drawn first, as its end would. Evil Dead: A Fistful of
+             * Boomstick's precompiled push buffers send a mesh of more than
+             * 2047 words of indices as a begin, 2047 words, another begin and
+             * the rest: given only the rest, its first car lost most of its
+             * body, see-through to the inside, its tyres and the street
+             * behind (#449). */
+            if (g_pd.in_draw && (g_pd.nidx || g_pd.nimm || g_pd.ninl)) {
+                static unsigned s_told;
+                if (s_told++ < 4) {
+                    hle_log("xbased-hle-pb", "a begin with no end before it: the %u indices begun drawn first "
+                            "(first 4 logged)", g_pd.nidx);
+                }
+                g_pd.in_draw = false;
+                join_end_strip(0);
+            }
             hle_pbd_join_flush();
             g_pd.in_draw = true;
             g_pd.prim = v;

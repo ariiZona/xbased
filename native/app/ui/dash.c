@@ -1396,6 +1396,7 @@ static const struct {
     {S_UI_43, S_H_UI43, HELP_NOW}, {S_CHECK_UPDATES, S_H_CHECK_UPDATES, HELP_NOW},
     {S_SHOW_HIDDEN, S_H_SHOW_HIDDEN, HELP_NOW}, {S_CLOCK_12H, S_H_CLOCK12, HELP_NOW},
     {S_FAV_FIRST, S_H_FAV_FIRST, HELP_NOW}, {S_LAST_FIRST, S_H_LAST_FIRST, HELP_NOW},
+    {S_QUIT_MODE, S_H_QUIT_MODE, HELP_NOW},
     {S_DEADZONE, S_H_DEADZONE, HELP_ON_RESUME}, {S_INVERT_RSTICK, S_H_INVERT, HELP_ON_RESUME},
     {S_INVERT_LSTICK, S_H_INVERT, HELP_ON_RESUME}, {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
     {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME},
@@ -1951,6 +1952,7 @@ static void wait_child(void)
         if (follow(c)) {
             return;
         }
+        code = (int)c;
     } else
 #endif
     if (g_child && SDL_WaitProcess(g_child, false, &code)) {
@@ -2001,6 +2003,9 @@ static void wait_child(void)
     }
     cc_sync(&D.global);                     /* ... or its EEPROM (a title's own options) */
     g_auto_off = -1;    /* the scripted commands meanwhile were the game's */
+    if (code == DASH_EXIT_CLOSE) {
+        D.quit = true;  /* the game's Quit xbased: the dashboard goes with it (#502) */
+    }
 }
 
 /* ------------------------------------------------------------ main */
@@ -3367,8 +3372,12 @@ static void scr_ingame(void)
         g_ig_result = DASH_INGAME_RESTART;
         g_ig_done = true;
     }
-    if (list_row(&l, T(S_QUIT_GAME), NULL, NULL)) {
-        g_ig_result = DASH_INGAME_QUIT;
+    /* back to the dashboard, or xbased closed (Interface > Quit from a
+     * game: a launcher like LaunchBox started the game, #502) */
+    const char *qm = cfg_get(&D.global, "ui.quit");
+    const bool close = qm && !strcmp(qm, "exit");
+    if (list_row(&l, T(close ? S_QUIT_XBASED : S_QUIT_GAME), NULL, NULL)) {
+        g_ig_result = close ? DASH_INGAME_CLOSE : DASH_INGAME_QUIT;
         g_ig_done = true;
     }
     list_end(&l);
@@ -3503,7 +3512,8 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
     double t_close = 0;
     for (;;) {
         if ((g_ig_done || D.quit) && !t_close) {
-            const bool away = D.quit || g_ig_result == DASH_INGAME_QUIT || g_ig_result == DASH_INGAME_RESTART;
+            const bool away = D.quit || g_ig_result == DASH_INGAME_QUIT || g_ig_result == DASH_INGAME_CLOSE ||
+                              g_ig_result == DASH_INGAME_RESTART;
             if (!ov || away) {
                 break;  /* the game breaks away itself (win_main.c) */
             }

@@ -1,5 +1,32 @@
 # xbased changelog
 
+## 1.2.25 (2026-11)
+
+### New
+- Settings › Interface › Quit from a game picks what the game menu's last
+  option does (#502). It goes back to the dashboard, as before, or closes
+  xbased altogether, which suits launchers like LaunchBox that start your
+  games and want their screen back. A dashboard waiting for that game
+  closes with it.
+
+### Fixes
+- Group S Challenge: the road shadows came out as blocky patches that slid
+  around while driving, the start grid had jagged edges, a dark stain
+  followed the car, and the car looked flat and dark with no reflections
+  (#462). The game draws its shadow maps in one format and reads the same
+  memory back in another. Those maps now stay at the console's resolution,
+  their clears reach the copy the road reads, and the car's own shadow
+  reads the tree map in the right channel.
+- Evil Dead: A Fistful of Boomstick: the car at the start of the first
+  level was see-through, and the item pickup box and the inventory showed
+  no picture of the item (#449). The game sends its bigger models in two
+  parts and the first part was dropped, and it reads each item's picture a
+  few rows past the end of the image it draws it into, which was refused.
+- Splinter Cell Pandora Tomorrow: the glow around Sam's goggles and other
+  small lights came out in separate stripes. One of the game's blur passes
+  reads every other pixel. It now reads between pixel pairs, so the glow
+  comes out soft, as on the Xbox Series X.
+
 ## 1.2.24 (2026-11)
 
 ### Fixes

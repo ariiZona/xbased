@@ -68,6 +68,12 @@ The host tests: `bash tools/native/host-tests.sh ../build/macos`
   another's window on macOS, so each run's window stands on its own, as
   on Linux without X11 (a state loaded or a title relaunching swaps
   windows).
+- **No shader presets** (upstream's RetroArch presets, 1.2.19): they need
+  librashader, which `tools/fetch_deps.sh` doesn't build on macOS yet. On
+  macOS the bundled `librashader_ld.h` replaces `slang.c`'s loader (the
+  build's macro-redefined warning) with `dlopen("librashader.dylib")` by
+  name, so bringing them here means building the `.dylib` and loading it
+  from beside the executable.
 - **Vulkan is MoltenVK**, loaded at run time: the one beside the
   executable first, then a loader (`libvulkan.1.dylib`), then a MoltenVK
   where Homebrew puts it. `SDL_VULKAN_LIBRARY` names another (a loader for
@@ -81,7 +87,6 @@ Each one can be switched for an A/B test:
 | What | Why | Switch |
 |---|---|---|
 | Swapchain images acquired with a fence (quirk `acquire_fence`) | MoltenVK 1.4.2 never signals an acquire semaphore when no image was free | `XBASED_HLE_QUIRKS=-acquire_fence` |
-| The alpha test compares 8-bit values (quirk `alpha_test_8bit`) | On Metal an alpha a hair under 1.0 passed `a < 1.0`, where the NV2A's 255 fails LESS 255: Halo 2's Armory grate drew its holes grey | `XBASED_HLE_QUIRKS=-alpha_test_8bit` |
 | No bindless texture set | MoltenVK makes every texture in a bound set resident at every draw: submits held Halo 2's render thread 360-850 ms of each second at Cairo Station (10-18 fps in combat), 26-30 without it | `XBASED_HLE_MVK_BINDLESS=1` keeps it |
 | Triangle fans drawn as lists | Metal draws no fans | `XBASED_HLE_FANS=1` keeps them |
 | Vertex attributes realigned to 4 bytes | Metal's offsets and strides are multiples of 4 | `XBASED_HLE_NO_VALIGN4=1` |

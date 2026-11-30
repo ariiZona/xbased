@@ -68,6 +68,11 @@ MINGW*|MSYS*|CYGWIN*)
     echo "librashader: up to date"
   fi
   ;;
+Darwin)
+  # cargo makes a .dylib here, and slang.c loads librashader.so outside
+  # Windows: not built on macOS yet (the copy below would stop the script)
+  echo "librashader: not on macOS yet, the shader presets left out of this build"
+  ;;
 *)
   if [ -f "$LIBRA/librashader.so" ] && [ -f "$LIBRA/.$LIBRA_TAG" ]; then
     echo "librashader: up to date"

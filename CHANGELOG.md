@@ -1,5 +1,20 @@
 # xbased changelog
 
+## 1.2.24 (2026-11)
+
+### Fixes
+- Splinter Cell Pandora Tomorrow's night vision came out streaky above 1x,
+  with copies of the scene beside every edge (#500). Its blur reads the
+  picture at the console's resolution, and above 1x each of those reads
+  caught a single pixel of the upscaled picture instead of the average the
+  console gets. They now read a copy of the picture at the console's
+  resolution, so the glow looks as it does at 1x while the game keeps its
+  full resolution.
+- The console's clock ran on UTC, and the time zone and daylight saving
+  picked in the dashboard were gone at the next start (#499). The
+  dashboard's choice now stays, and if you never pick one the console
+  follows your computer's time zone, so save times come out right.
+
 ## 1.2.23 (2026-11)
 
 ### Fixes

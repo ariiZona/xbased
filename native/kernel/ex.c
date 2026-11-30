@@ -118,9 +118,14 @@ typedef struct NvSetting {
     uint16_t index, offset, size;
 } NvSetting;
 
+/* The time zone's settings where the chip has them (bias 0x64, standard and
+ * daylight names 0x68 / 0x6C, their dates 0x78 / 0x7C, their biases 0x88 /
+ * 0x8C), as the dashboard saves them (the user section whole, XC_MAX_OS) and
+ * XAPI reads them: XC_TZ_STD_DATE, STD_BIAS, DLT_NAME and DLT_DATE were at
+ * 0x6C, 0x78, 0x7C and 0x88, another setting's bytes. */
 static const NvSetting k_nv[] = {
-    {0x00, 0x64, 4}, {0x01, 0x68, 4},  {0x02, 0x6C, 4},  {0x03, 0x78, 4},  {0x04, 0x7C, 4},
-    {0x05, 0x88, 4}, {0x06, 0x8C, 4},  {0x07, 0x90, 4},  {0x08, 0x94, 4},  {0x09, 0x98, 4},
+    {0x00, 0x64, 4}, {0x01, 0x68, 4},  {0x02, 0x78, 4},  {0x03, 0x88, 4},  {0x04, 0x6C, 4},
+    {0x05, 0x7C, 4}, {0x06, 0x8C, 4},  {0x07, 0x90, 4},  {0x08, 0x94, 4},  {0x09, 0x98, 4},
     {0x0A, 0x9C, 4}, {0x0B, 0xA0, 4},  {0x0C, 0xA4, 4},  {0x0D, 0xA8, 4},  {0x0E, 0xAC, 4},
     {0x0F, 0xB0, 4}, {0x10, 0xB4, 4},  {0x11, 0xB8, 4},  {0x12, 0xBC, 4},
     {0x100, 0x34, 12}, {0x101, 0x40, 6}, {0x102, 0x48, 16}, {0x103, 0x58, 4}, {0x104, 0x2C, 4},
@@ -180,12 +185,26 @@ void nc_kernel_set_audio(bool surround)
     g_audio_surround = surround;
 }
 
-/* The app's time zone (nc_kernel_set_time_zone): minutes east of UTC. */
+/* A time zone given (tz=, nc_kernel_set_time_zone): minutes east of UTC. */
 static int g_tz_minutes;
+static bool g_tz_given;
 
 void nc_kernel_set_time_zone(int minutes_east)
 {
     g_tz_minutes = minutes_east;
+    g_tz_given = true;
+}
+
+/* The computer's offset from UTC now (daylight saving in it), minutes east. */
+static int host_tz_minutes(void)
+{
+    const time_t now = time(NULL);
+    struct tm lt, gt;
+    if (!localtime_r(&now, &lt) || !gmtime_r(&now, &gt)) {
+        return 0;
+    }
+    const int days = lt.tm_year != gt.tm_year ? (lt.tm_year > gt.tm_year ? 1 : -1) : lt.tm_yday - gt.tm_yday;
+    return days * 1440 + (lt.tm_hour - gt.tm_hour) * 60 + (lt.tm_min - gt.tm_min);
 }
 
 /* The Xbox EEPROM section checksum: ones' complement of the carry-folded sum. */
@@ -545,17 +564,29 @@ static uint8_t *eeprom(NcKernel *k)
             }
             nc_log("xbased-native", "ex: a disc for several regions, the language %u's: Japan", lang_now);
         }
-        /* And the time zone, the computer's: its offset from UTC now as the
-         * bias (UTC = local time + bias, minutes), without daylight saving
-         * rules of its own (no names, dates or standard / daylight biases). */
-        nc_wr32(g_eeprom + 0x64, (uint32_t)-g_tz_minutes);
-        memset(g_eeprom + 0x68, 0, 8);
-        memset(g_eeprom + 0x78, 0, 8);
-        memset(g_eeprom + 0x88, 0, 8);
+        /* And the time zone: the one the dashboard set, kept with its
+         * daylight saving rules, as the console keeps it. None set (a new
+         * EEPROM's zeros), or one given (tz=): the computer's offset from UTC
+         * now as the bias (UTC = local time + bias, minutes), without rules
+         * of its own (no names, dates or standard / daylight biases). Every
+         * run had the given one, and on a computer none was given: the
+         * clocks ran at UTC, and the dashboard's zone and daylight saving
+         * were gone at the next start (#499). */
+        bool tz_set = false;
+        for (unsigned i = 0x64; i < 0x90; i++) {
+            tz_set |= g_eeprom[i] != 0;
+        }
+        if (!tz_set || g_tz_given) {
+            nc_wr32(g_eeprom + 0x64, (uint32_t)-(g_tz_given ? g_tz_minutes : host_tz_minutes()));
+            memset(g_eeprom + 0x68, 0, 8);
+            memset(g_eeprom + 0x78, 0, 8);
+            memset(g_eeprom + 0x88, 0, 8);
+        }
         eeprom_seal();
         g_eeprom_ready = true;
-        nc_log("xbased-native", "ex: video flags %08x, AV pack %d, language %u, time zone bias %d min",
-               nc_rd32(g_eeprom + 0x94), g_av_pack, nc_rd32(g_eeprom + 0x90), (int32_t)nc_rd32(g_eeprom + 0x64));
+        nc_log("xbased-native", "ex: video flags %08x, AV pack %d, language %u, time zone bias %d min (%s)",
+               nc_rd32(g_eeprom + 0x94), g_av_pack, nc_rd32(g_eeprom + 0x90), (int32_t)nc_rd32(g_eeprom + 0x64),
+               g_tz_given ? "given" : tz_set ? "the dashboard's" : "the computer's");
         nc_log("xbased-native", "ex: console serial %.12s, MAC %02x:%02x:%02x:%02x:%02x:%02x%s", g_eeprom + 0x34,
                g_eeprom[0x40], g_eeprom[0x41], g_eeprom[0x42], g_eeprom[0x43], g_eeprom[0x44], g_eeprom[0x45],
                g_sec_plain ? " (an image from before: its section in the clear)" : "");

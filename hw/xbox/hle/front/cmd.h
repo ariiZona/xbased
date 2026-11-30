@@ -333,6 +333,9 @@ typedef struct HleCmdDraw {
     uint32_t flat2d;            /* 1: positions without perspective (w the same for every
                                    vertex: pb/pbdraw.c flat2d), a 2D draw: its stages read
                                    where the console reads at a resolution scale (ff.h) */
+    uint32_t taps;              /* bit s: the stage is one of a filter's taps, two or more
+                                   stages of one quad reading one colour target
+                                   (pb/pbdraw.c obj_native; vk/draw.c guest copies) */
 } HleCmdDraw;
 
 #define HLE_DRAW_NO_UBO   0xFFFFFFFFu

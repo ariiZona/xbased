@@ -269,13 +269,18 @@ static void rows_console(List *l)
 
 /* a shoulder button's name on a dark key, as the tab bar's ends show them
  * with a gamepad (LB and RB turn the tabs, #322); its width */
-static float shoulder_key(float x, const char *name)
+static float shoulder_key_at(float x, float y, const char *name)
 {
     const float w = ui_text_width(name, 17, UI_FONT_BOLD) + 22;
-    ui_round(x, 131, w, 30, 15, ui_alpha((UiColor){0x30, 0x34, 0x30, 0xFF}, 0.95f));
-    ui_round_outline(x, 131, w, 30, 15, 1, UI_GREEN_DIM);
-    ui_text(x + w / 2, 135, name, 17, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
+    ui_round(x, y, w, 30, 15, ui_alpha((UiColor){0x30, 0x34, 0x30, 0xFF}, 0.95f));
+    ui_round_outline(x, y, w, 30, 15, 1, UI_GREEN_DIM);
+    ui_text(x + w / 2, y + 4, name, 17, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
     return w;
+}
+
+static float shoulder_key(float x, const char *name)
+{
+    return shoulder_key_at(x, 131, name);
 }
 
 static void tab_bar(const enum UiStr *tabs, int n)
@@ -379,6 +384,39 @@ static void invert_rows(List *l)
     const char *in[] = {T(S_OFF), T(S_INVERT_Y), T(S_INVERT_X), T(S_INVERT_XY)};
     opt_choice(l, S_INVERT_RSTICK, "stick.rinvert", iv, in, 4, "off");
     opt_choice(l, S_INVERT_LSTICK, "stick.linvert", iv, in, 4, "off");
+}
+
+/* A stick's setting as the screens show it: the game's own when a game's
+ * are edited, else the global one (0 the left stick, 1 the right one) */
+static int stick_int(int s, int what, int def)
+{
+    const char *v = im_stick_value(D.editing_game ? &D.game : NULL, &D.global, s, what);
+    return v ? atoi(v) : def;
+}
+
+static bool stick_round(int s)
+{
+    const char *v = im_stick_value(D.editing_game ? &D.game : NULL, &D.global, s, IM_SK_SHAPE);
+    return v && !strcmp(v, "round");
+}
+
+/* "10%" when both sticks have it, "10% / 20%" (left / right) when not */
+static void stick_pair(char *out, size_t n, int l, int r)
+{
+    if (l == r) {
+        snprintf(out, n, "%d%%", l);
+    } else {
+        snprintf(out, n, "%d%% / %d%%", l, r);
+    }
+}
+
+/* Both sticks' setting stepped at once, each from its own value */
+static void stick_step(Config *c, int what, int l, int r, int by, int lo, int hi)
+{
+    const int v[2] = {l + by, r + by};
+    for (int s = 0; s < 2; s++) {
+        cfg_set_int(c, im_stick_key(s, what), v[s] < lo ? lo : v[s] > hi ? hi : v[s]);
+    }
 }
 
 /* the cache partitions emptied now, asked first */
@@ -606,15 +644,34 @@ void scr_settings(void)
                 im_cycle_device(&D.global, p, delta);
             }
         }
-        opt_int(&l, S_DEADZONE, "deadzone", 0, 50, 5, 10, "%");
+        {
+            /* the dead zone of both sticks at once; each one's on the
+             * sticks' screen (#404) */
+            const int dl = stick_int(0, IM_SK_DEADZONE, 10), dr = stick_int(1, IM_SK_DEADZONE, 10);
+            char val[64];
+            stick_pair(val, sizeof(val), dl, dr);
+            int delta = 0;
+            list_row(&l, T(S_DEADZONE), val, &delta);
+            if (list_selected(&l)) {
+                dash_help(T(S_H_DEADZONE), HELP_ON_RESUME);
+            }
+            if (delta) {
+                stick_step(&D.global, IM_SK_DEADZONE, dl, dr, delta * 5, 0, 50);
+            }
+        }
         {
             /* the sticks' range and shape, set on their own screen while
-             * they're watched; left and right step the range here too */
-            const char *shape = cfg_get(&D.global, "stick.shape");
-            const bool round = shape && !strcmp(shape, "round");
-            const int range = cfg_int(&D.global, "stick.range", 100);
-            char val[96];
-            snprintf(val, sizeof(val), "%d%%  ·  %s", range, T(round ? S_SHAPE_ROUND : S_SHAPE_SQUARE));
+             * they're watched; left and right step both ranges here too */
+            const int rl = stick_int(0, IM_SK_RANGE, 100), rr = stick_int(1, IM_SK_RANGE, 100);
+            const bool ol = stick_round(0), orr = stick_round(1);
+            char ranges[64], val[160];
+            stick_pair(ranges, sizeof(ranges), rl, rr);
+            if (ol == orr) {
+                snprintf(val, sizeof(val), "%s  ·  %s", ranges, T(ol ? S_SHAPE_ROUND : S_SHAPE_SQUARE));
+            } else {
+                snprintf(val, sizeof(val), "%s  ·  %s / %s", ranges, T(ol ? S_SHAPE_ROUND : S_SHAPE_SQUARE),
+                         T(orr ? S_SHAPE_ROUND : S_SHAPE_SQUARE));
+            }
             int delta = 0;
             if (list_row(&l, T(S_STICK_RANGE), val, &delta)) {
                 dash_push(SCR_STICKS);
@@ -623,8 +680,7 @@ void scr_settings(void)
                 dash_help(T(S_H_STICK_RANGE), HELP_ON_RESUME);
             }
             if (delta) {
-                const int r = range + delta * 5;
-                cfg_set_int(&D.global, "stick.range", r < 50 ? 50 : r > 150 ? 150 : r);
+                stick_step(&D.global, IM_SK_RANGE, rl, rr, delta * 5, 50, 150);
             }
         }
         invert_rows(&l);
@@ -1562,16 +1618,20 @@ void scr_controls(void)
     if (D.editing_game) {
         /* the game's own sticks (dead zone, anti dead zone, range, shape)
          * and triggers, on the screens the global ones are set on */
-        char val[128];
-        const Config *dc = cfg_get(&D.game, "deadzone") ? &D.game : &D.global;
-        const Config *ac = cfg_get(&D.game, "stick.antidz") ? &D.game : &D.global;
-        const bool own = cfg_get(&D.game, "deadzone") || cfg_get(&D.game, "stick.antidz") ||
-                         cfg_get(&D.game, "stick.range") || cfg_get(&D.game, "stick.shape");
+        char val[160], dz[48], adz[48], both[112];
+        bool own = false;
+        for (int s = 0; s < 2; s++) {
+            for (int w = 0; w < IM_SK_COUNT; w++) {
+                own |= cfg_get(&D.game, im_stick_key(s, w)) != NULL;
+            }
+        }
+        stick_pair(dz, sizeof(dz), stick_int(0, IM_SK_DEADZONE, 10), stick_int(1, IM_SK_DEADZONE, 10));
+        stick_pair(adz, sizeof(adz), stick_int(0, IM_SK_ANTIDZ, 0), stick_int(1, IM_SK_ANTIDZ, 0));
+        snprintf(both, sizeof(both), "%s  ·  %s", dz, adz);
         if (own) {
-            snprintf(val, sizeof(val), "%d%%  ·  %d%%", cfg_int(dc, "deadzone", 10), cfg_int(ac, "stick.antidz", 0));
+            snprintf(val, sizeof(val), "%s", both);
         } else {
-            snprintf(val, sizeof(val), "%s (%d%%  ·  %d%%)", T(S_DEFAULT_GLOBAL), cfg_int(dc, "deadzone", 10),
-                     cfg_int(ac, "stick.antidz", 0));
+            snprintf(val, sizeof(val), "%s (%s)", T(S_DEFAULT_GLOBAL), both);
         }
         if (list_row(&l, T(S_STICK_ZONES), val, NULL)) {
             dash_push(SCR_STICKS);
@@ -1637,11 +1697,16 @@ static float g_reach[2][STICK_DIRS][2];
 static double g_sticks_seen;
 
 static void stick_box(int s, SDL_Gamepad *pad, float bx, float by, float S, float dz, float adz, float range,
-                      bool round)
+                      bool round, bool on)
 {
     const float cx = bx + S / 2, cy = by + S / 2, h = S / 2;
-    ui_text(cx, by - 30, T(s ? S_IN_RSTICK : S_IN_LSTICK), 20, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
+    /* the stick the rows below set: its name and its panel lit */
+    ui_text(cx, by - 30, T(s ? S_IN_RSTICK : S_IN_LSTICK), 20, UI_FONT_BOLD, on ? UI_GREEN_HI : UI_GREY,
+            UI_ALIGN_CENTER);
     ui_round(bx - 12, by - 12, S + 24, S + 24, 12, UI_PANEL);
+    if (on) {
+        ui_round_outline(bx - 12, by - 12, S + 24, S + 24, 12, 2, UI_GREEN_HI);
+    }
     /* the range the games expect: the Duke's, the whole square */
     ui_rect(bx, by, S, S, ui_alpha(UI_GREEN, 0.07f));
     ui_round_outline(bx, by, S, S, 2, 2, UI_GREEN);
@@ -1746,22 +1811,32 @@ static void stick_box(int s, SDL_Gamepad *pad, float bx, float by, float S, floa
             UI_ALIGN_CENTER);
 }
 
+/* the stick the sticks' screen sets (0 left, 1 right): LB and RB, or a
+ * click on its picture, take the other one (#404) */
+static int g_stick_on;
+
 void scr_sticks(void)
 {
     const float W = ui_w(), H = ui_h();
-    draw_header(T(S_STICK_RANGE), D.editing_game && D.cur ? D.cur->g.title : NULL);
     if (ui_time() - g_sticks_seen > 0.5) {
         memset(g_reach, 0, sizeof(g_reach));    /* a fresh look each time it opens */
+        g_stick_on = 0;
     }
     g_sticks_seen = ui_time();
-    Config *c = D.editing_game ? &D.game : &D.global;
-    const char *shape = cfg_get(c, "stick.shape") ? cfg_get(c, "stick.shape") : cfg_get(&D.global, "stick.shape");
-    const bool round = shape && !strcmp(shape, "round");
-    const Config *rc = cfg_get(c, "stick.range") ? c : &D.global;
-    const Config *dc = cfg_get(c, "deadzone") ? c : &D.global;
-    const Config *ac = cfg_get(c, "stick.antidz") ? c : &D.global;
-    const float range = cfg_int(rc, "stick.range", 100) / 100.0f, dz = cfg_int(dc, "deadzone", 10) / 100.0f;
-    const float adz = cfg_int(ac, "stick.antidz", 0) / 100.0f;
+    if (D.in.lb || D.in.rb) {
+        g_stick_on ^= 1;
+    }
+    char title[128];
+    snprintf(title, sizeof(title), "%s — %s", T(S_STICK_RANGE), T(g_stick_on ? S_IN_RSTICK : S_IN_LSTICK));
+    draw_header(title, D.editing_game && D.cur ? D.cur->g.title : NULL);
+    float range[2], dz[2], adz[2];
+    bool round[2];
+    for (int s = 0; s < 2; s++) {
+        range[s] = stick_int(s, IM_SK_RANGE, 100) / 100.0f;
+        dz[s] = stick_int(s, IM_SK_DEADZONE, 10) / 100.0f;
+        adz[s] = stick_int(s, IM_SK_ANTIDZ, 0) / 100.0f;
+        round[s] = stick_round(s);
+    }
 
     /* the legend: the square, the outline, the dead zone's ring and the
      * anti dead zone's disc */
@@ -1795,20 +1870,32 @@ void scr_sticks(void)
     /* the boxes as large as the screen leaves above the four settings */
     const float S = fminf(fminf(220, (W - 200) / 2 - 60), H - by - 96 - 4 * 44 - 70);
     const float gap = fminf(160, W - 2 * S - 200);
-    const float bx0 = W / 2 - S - gap / 2, bx1 = W / 2 + gap / 2;
-    stick_box(0, pad, bx0, by, S, dz, adz, range, round);
-    stick_box(1, pad, bx1, by, S, dz, adz, range, round);
+    const float bx[2] = {W / 2 - S - gap / 2, W / 2 + gap / 2};
+    for (int s = 0; s < 2; s++) {
+        stick_box(s, pad, bx[s], by, S, dz[s], adz[s], range[s], round[s], s == g_stick_on);
+        if (D.in.click && D.in.mx >= bx[s] - 12 && D.in.mx < bx[s] + S + 12 && D.in.my >= by - 40 &&
+            D.in.my < by + S + 12) {
+            g_stick_on = s;
+        }
+    }
+    if (D.in.pad) {
+        /* LB and RB beside the pictures, as at a tab bar's ends */
+        const float kw = ui_text_width("LB", 17, UI_FONT_BOLD) + 22;
+        shoulder_key_at(bx[0] - 12 - 18 - kw, by + S / 2 - 15, "LB");
+        shoulder_key_at(bx[1] + S + 12 + 18, by + S / 2 - 15, "RB");
+    }
     ui_text(W / 2, by + S + 52, T(pad ? S_STICK_ROTATE : S_STICK_NO_PAD), 18, UI_FONT_REGULAR,
             pad ? UI_GREY : UI_RED, UI_ALIGN_CENTER);
 
     List l;
     list_begin(&l, 74, by + S + 96, W - 148, 4 * 44, 44);
-    opt_int(&l, S_STICK_RANGE, "stick.range", 50, 150, 5, 100, "%");
+    const int s = g_stick_on;
+    opt_int(&l, S_STICK_RANGE, im_stick_key(s, IM_SK_RANGE), 50, 150, 5, 100, "%");
     static const char *const sv[] = {"square", "round"};
     const char *sn[] = {T(S_SHAPE_SQUARE), T(S_SHAPE_ROUND)};
-    opt_choice(&l, S_STICK_SHAPE, "stick.shape", sv, sn, 2, "square");
-    opt_int(&l, S_DEADZONE, "deadzone", 0, 50, 5, 10, "%");
-    opt_int(&l, S_ANTI_DEADZONE, "stick.antidz", 0, 50, 5, 0, "%");
+    opt_choice(&l, S_STICK_SHAPE, im_stick_key(s, IM_SK_SHAPE), sv, sn, 2, "square");
+    opt_int(&l, S_DEADZONE, im_stick_key(s, IM_SK_DEADZONE), 0, 50, 5, 10, "%");
+    opt_int(&l, S_ANTI_DEADZONE, im_stick_key(s, IM_SK_ANTIDZ), 0, 50, 5, 0, "%");
     list_end(&l);
     if (D.in.x) {
         memset(g_reach, 0, sizeof(g_reach));

@@ -233,6 +233,17 @@ static void remove_old(const char *dir, int depth)
     SDL_free(names);
 }
 
+/* Something an update set aside in the folder itself. An update always
+ * sets the running executable aside there, so without one no update ran
+ * since the last cleanup. */
+static bool old_in(const char *dir)
+{
+    int n = 0;
+    char **names = SDL_GlobDirectory(dir, "*" UPD_OLD, 0, &n);
+    SDL_free(names);
+    return n > 0;
+}
+
 void upd_cleanup(void)
 {
 #ifdef _WIN32
@@ -243,7 +254,13 @@ void upd_cleanup(void)
         if (d[0] && (d[strlen(d) - 1] == '\\' || d[strlen(d) - 1] == '/')) {
             d[strlen(d) - 1] = 0;
         }
-        remove_old(d, 0);
+        /* The walk goes three folders deep, through the hard disk, the
+         * states and the shader cache, and took 17 s at every start on a
+         * well used folder before the dashboard drew anything. Only after
+         * an update now. */
+        if (old_in(d)) {
+            remove_old(d, 0);
+        }
         char t[1200];
         snprintf(t, sizeof(t), "%supdate.tmp", dir);
         remove_tree(t);

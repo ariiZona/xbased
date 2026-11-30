@@ -22,6 +22,8 @@
 #include <windows.h>
 
 #include "native/app/win_aslr.h"
+#else
+#include <unistd.h>
 #endif
 
 #include "xbased_version.h"         /* XBASED_VERSION (cmake/app_win.cmake) */
@@ -117,6 +119,16 @@ static bool upscale_migrate(Config *c)
         return true;
     }
     return false;
+}
+
+/* A settings file as this build keeps it: the upscaler's old name, and the
+ * sticks' settings for both turned into each stick's own (#404); true when
+ * something changed. */
+static bool cfg_migrate(Config *c)
+{
+    const bool up = upscale_migrate(c);
+    const bool st = im_stick_split(c);
+    return up || st;
 }
 
 /* a text field's typing ends with its screen (B can leave one mid-word) */
@@ -1736,10 +1748,21 @@ static void go_spawn(void)
         char p[1200];
         paused_file(p, sizeof(p));
         remove(p);      /* (one an earlier session's crash left) */
+        /* this process waits for the game's: its Quit to dashboard comes
+         * back here, where one started on its own starts a dashboard
+         * (win_main.c quit_to_dash, #404) */
+        char pid[24];
+#ifdef _WIN32
+        snprintf(pid, sizeof(pid), "%lu", (unsigned long)GetCurrentProcessId());
+#else
+        snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+#endif
 #ifdef _WIN32
         SetEnvironmentVariableA("XBASED_PAUSED_FILE", p);
+        SetEnvironmentVariableA("XBASED_DASH_PID", pid);
 #else
         setenv("XBASED_PAUSED_FILE", p, 1);
+        setenv("XBASED_DASH_PID", pid, 1);
 #endif
     }
 #ifdef _WIN32
@@ -1967,13 +1990,13 @@ static void wait_child(void)
     SDL_RaiseWindow(g_win);
     SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "0");
     cfg_load(&D.global, D.global.path);     /* the game may have changed settings */
-    upscale_migrate(&D.global);
+    cfg_migrate(&D.global);
     cfg_shaders_migrate(&D.global);
     if (D.cur && D.game.path[0]) {
         /* and its own (the in-game menu's Game settings): the ones read
          * before it ran went back over them as it was played again (#210) */
         cfg_load(&D.game, D.game.path);
-        upscale_migrate(&D.game);
+        cfg_migrate(&D.game);
         cfg_shaders_migrate(&D.game);
     }
     cc_sync(&D.global);                     /* ... or its EEPROM (a title's own options) */
@@ -2305,7 +2328,7 @@ static void open_game(LibGame *g)
     char p[1200];
     game_cfg_path(g, p, sizeof(p));
     cfg_load(&D.game, p);
-    upscale_migrate(&D.game);
+    cfg_migrate(&D.game);
     if (cfg_shaders_migrate(&D.game)) {
         cfg_save(&D.game);
     }
@@ -3006,6 +3029,39 @@ static void folders(const char ***out, int *n)
     *out = v;
 }
 
+/* A game started on its own that quit to the dashboard started this one
+ * (win_main.c quit_to_dash) and waits for its first picture before it
+ * goes, so the desktop doesn't show between the two: told once (#404). */
+static void ready_signal(void)
+{
+    static bool told;
+    if (told) {
+        return;
+    }
+    told = true;
+#ifdef _WIN32
+    const char *rv = getenv("XBASED_READY");
+    if (rv && rv[0]) {
+        HANDLE ev = OpenEventA(EVENT_MODIFY_STATE, FALSE, rv);
+        if (ev) {
+            SetEvent(ev);
+            CloseHandle(ev);
+        }
+    }
+    SetEnvironmentVariableA("XBASED_READY", NULL);  /* the games this one starts: none */
+#else
+    const char *rf = getenv("XBASED_READY_FD");
+    if (rf && rf[0]) {
+        const int fd = atoi(rf);
+        if (fd > 2) {
+            (void)!write(fd, "1", 1);
+            close(fd);
+        }
+    }
+    unsetenv("XBASED_READY_FD");
+#endif
+}
+
 int dash_run(SDL_Window *win, const char *exe)
 {
     memset(&D, 0, sizeof(D));
@@ -3017,7 +3073,7 @@ int dash_run(SDL_Window *win, const char *exe)
     char p[1200];
     snprintf(p, sizeof(p), "%s", cfg_global_path());
     cfg_load(&D.global, p);
-    const bool up = upscale_migrate(&D.global), sh = cfg_shaders_migrate(&D.global);
+    const bool up = cfg_migrate(&D.global), sh = cfg_shaders_migrate(&D.global);
     if (up || sh) {
         cfg_save(&D.global);
     }
@@ -3210,6 +3266,7 @@ int dash_run(SDL_Window *win, const char *exe)
         }
         auto_shot();
         ui_end();
+        ready_signal();
         D.anim += 1.0f / 60;
         /* xbased.ini changed by hand while xbased runs (a folder added in a
          * text editor): read again, or leaving would write the old one over it */
@@ -3218,6 +3275,7 @@ int dash_run(SDL_Window *win, const char *exe)
             ini_checked = ui_time();
             if (cfg_changed_outside(&D.global)) {
                 cfg_load(&D.global, D.global.path);
+                cfg_migrate(&D.global);
                 i18n_set(cfg_get(&D.global, "ui.lang"));
             }
         }
@@ -3261,7 +3319,9 @@ static void scr_ingame(void)
     draw_header(D.cur->g.title, NULL);
     List l;
     const float lw = 520;
-    list_begin(&l, (W - lw) / 2, 140, lw, H - 236, 56);
+    /* its nine rows in sight, Quit to dashboard among them */
+    const float rh = fminf(56, floorf((H - 236) / 9));
+    list_begin(&l, (W - lw) / 2, 140, lw, H - 236, rh);
     if (list_row(&l, T(S_RESUME), NULL, NULL)) {
         g_ig_result = DASH_INGAME_RESUME;
         g_ig_done = true;
@@ -3290,6 +3350,14 @@ static void scr_ingame(void)
         D.editing_game = false;
         D.player = 0;
         dash_push(SCR_PADMAP);
+    }
+    if (list_row(&l, T(S_GAME_CONTROLS), NULL, NULL)) {
+        /* this game's own, as on its page in the library: its buttons once
+         * Custom controls is on, its sticks and triggers (#404) */
+        D.editing_game = true;
+        D.player = 0;
+        D.sel[SCR_CONTROLS] = 0;
+        dash_push(SCR_CONTROLS);
     }
     if (list_row(&l, T(S_SETTINGS), NULL, NULL)) {
         D.tab = 0;
@@ -3386,7 +3454,7 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
     char p[1200];
     snprintf(p, sizeof(p), "%s", cfg_global_path());
     cfg_load(&D.global, p);
-    const bool up = upscale_migrate(&D.global), sh = cfg_shaders_migrate(&D.global);
+    const bool up = cfg_migrate(&D.global), sh = cfg_shaders_migrate(&D.global);
     if (up || sh) {
         cfg_save(&D.global);
     }
@@ -3398,7 +3466,7 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
     D.cur = &game;
     game_cfg_path(&game, p, sizeof(p));
     cfg_load(&D.game, p);
-    upscale_migrate(&D.game);
+    cfg_migrate(&D.game);
     if (cfg_shaders_migrate(&D.game)) {
         cfg_save(&D.game);
     }
@@ -3542,5 +3610,5 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
         ui_shutdown();
     }
     *slot = g_ig_slot;
-    return D.quit ? DASH_INGAME_QUIT : g_ig_result;
+    return D.quit ? DASH_INGAME_EXIT : g_ig_result;
 }

@@ -52,7 +52,14 @@ typedef struct HleVshUse {
     uint8_t lo, hi;
     bool rel;
     uint16_t inputs;
+    int16_t wpos;               /* the constant c[wpos] whose DP4 with v0 is oPos.w (directly or
+                                   moved through a register), -1 any other w: with its x, y and
+                                   z 0 the positions have no perspective (pb/pbdraw.c flat2d) */
+    uint8_t wdep;               /* wpos -1: what else oPos.w depends on, HLE_VSH_WDEP_* bits
+                                   (0: constants alone) */
 } HleVshUse;
+#define HLE_VSH_WDEP_V0W  1u    /* the position's w (D3D's pre-transformed vertices: 1 / rhw) */
+#define HLE_VSH_WDEP_MORE 2u    /* any other vertex input, or an operation not followed */
 
 /* u for nslots instructions up to the FINAL one; false when a slot does not
  * decode (then take it all). */

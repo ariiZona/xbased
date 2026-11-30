@@ -1063,10 +1063,10 @@ static void frame_mouse(uint32_t type, LPARAM l, int button, int wheel)
  * before the frame goes (this process has the foreground, it may hand it
  * on; the game's couldn't always). The frame gone first, the desktop and the
  * taskbar showed until the dashboard was back. */
-static void hand_back(void)
+static void hand_back(HWND to)
 {
     const char *e = getenv("XBASED_DASH_HWND");
-    HWND d = e && e[0] ? (HWND)(uintptr_t)strtoull(e, NULL, 16) : NULL;
+    HWND d = to ? to : e && e[0] ? (HWND)(uintptr_t)strtoull(e, NULL, 16) : NULL;
     if (d && IsWindow(d)) {
         ShowWindow(d, SW_SHOW);
         SetForegroundWindow(d);
@@ -1323,7 +1323,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         set_fullscreen(!g_fs);
         return 0;
     case WM_FRAME_CLOSE:
-        hand_back();
+        hand_back((HWND)w);     /* (the window to hand the screen to, else none) */
         ShowWindow(h, SW_HIDE);
         DestroyWindow(h);
         return 0;
@@ -1341,7 +1341,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (!g_gone_at) {
                 g_gone_at = now;
                 mode_restore();
-                hand_back();                /* the run went without a word (it fell): the dashboard */
+                hand_back(NULL);            /* the run went without a word (it fell): the dashboard */
                 ShowWindow(h, SW_HIDE);
             } else if (now - g_gone_at > FRAME_LINGER_MS) {
                 DestroyWindow(h);
@@ -1592,10 +1592,10 @@ bool nc_frame_minimized(void *frame)
     return IsIconic((HWND)frame) != 0;
 }
 
-void nc_frame_close(void *frame)
+void nc_frame_close(void *frame, void *to)
 {
     if (frame) {
-        PostMessageA((HWND)frame, WM_FRAME_CLOSE, 0, 0);
+        PostMessageA((HWND)frame, WM_FRAME_CLOSE, (WPARAM)to, 0);
     }
 }
 
@@ -2052,8 +2052,9 @@ bool nc_frame_minimized(void *frame)
     return m;
 }
 
-void nc_frame_close(void *frame)
+void nc_frame_close(void *frame, void *to)
 {
+    (void)to;   /* the window manager gives the dashboard's window the focus */
     if (frame) {
         send_msg(frame, FRAME_MSG_CLOSE);
     }

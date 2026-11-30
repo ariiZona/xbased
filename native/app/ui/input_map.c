@@ -428,6 +428,53 @@ static uint8_t invert_bits(const Config *game, const Config *global, const char 
     return (strchr(v, 'x') ? 1 : 0) | (strchr(v, 'y') ? 2 : 0);
 }
 
+static const char *const k_sk_both[IM_SK_COUNT] = {"deadzone", "stick.antidz", "stick.range", "stick.shape"};
+static const char *const k_sk[2][IM_SK_COUNT] = {
+    {"stick.ldeadzone", "stick.lantidz", "stick.lrange", "stick.lshape"},
+    {"stick.rdeadzone", "stick.rantidz", "stick.rrange", "stick.rshape"},
+};
+
+const char *im_stick_key(int stick, int what)
+{
+    return k_sk[stick ? 1 : 0][what];
+}
+
+const char *im_stick_value(const Config *game, const Config *global, int stick, int what)
+{
+    const Config *c[2] = {game, global};
+    for (int i = 0; i < 2; i++) {
+        const char *v = c[i] ? cfg_get(c[i], k_sk[stick ? 1 : 0][what]) : NULL;
+        if (!v && c[i]) {
+            v = cfg_get(c[i], k_sk_both[what]);
+        }
+        if (v) {
+            return v;
+        }
+    }
+    return NULL;
+}
+
+bool im_stick_split(Config *c)
+{
+    bool changed = false;
+    for (int w = 0; w < IM_SK_COUNT; w++) {
+        const char *v = cfg_get(c, k_sk_both[w]);
+        if (!v) {
+            continue;
+        }
+        char both[64];
+        snprintf(both, sizeof(both), "%s", v);
+        for (int s = 0; s < 2; s++) {
+            if (!cfg_get(c, k_sk[s][w])) {
+                cfg_set(c, k_sk[s][w], both);
+            }
+        }
+        cfg_unset(c, k_sk_both[w]);
+        changed = true;
+    }
+    return changed;
+}
+
 void im_resolve(ImMap *m, const Config *global, const Config *game)
 {
     memset(m, 0, sizeof(*m));
@@ -448,15 +495,16 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
         const char *pv = cfg_get(global, k);
         m->hk_pad[h] = hkpad_code(pv ? pv : k_hkp_def[h]);
     }
-    const Config *dz = game && cfg_get(game, "deadzone") ? game : global;
-    m->deadzone = cfg_int(dz, "deadzone", 10) / 100.0f;
-    const Config *ad = game && cfg_get(game, "stick.antidz") ? game : global;
-    m->stick_antidz = cfg_int(ad, "stick.antidz", 0) / 100.0f;
-    const Config *sr = game && cfg_get(game, "stick.range") ? game : global;
-    m->stick_range = cfg_int(sr, "stick.range", 100) / 100.0f;
-    const Config *ss = game && cfg_get(game, "stick.shape") ? game : global;
-    const char *shape = cfg_get(ss, "stick.shape");
-    m->stick_round = shape && !strcmp(shape, "round");
+    for (int s = 0; s < 2; s++) {
+        const char *v = im_stick_value(game, global, s, IM_SK_DEADZONE);
+        m->deadzone[s] = (v ? atoi(v) : 10) / 100.0f;
+        v = im_stick_value(game, global, s, IM_SK_ANTIDZ);
+        m->stick_antidz[s] = (v ? atoi(v) : 0) / 100.0f;
+        v = im_stick_value(game, global, s, IM_SK_RANGE);
+        m->stick_range[s] = (v ? atoi(v) : 100) / 100.0f;
+        v = im_stick_value(game, global, s, IM_SK_SHAPE);
+        m->stick_round[s] = v && !strcmp(v, "round");
+    }
     m->linvert = invert_bits(game, global, "stick.linvert");
     m->rinvert = invert_bits(game, global, "stick.rinvert");
     const Config *td = game && cfg_get(game, "trigger.deadzone") ? game : global;
@@ -609,11 +657,12 @@ float im_trigger(float a, float dz, float full)
     return (a - dz) / (full - dz);
 }
 
-static void stick(const ImMap *m, float xpos, float xneg, float ypos, float yneg, uint8_t inv, int16_t *ox,
+static void stick(const ImMap *m, int s, float xpos, float xneg, float ypos, float yneg, uint8_t inv, int16_t *ox,
                   int16_t *oy)
 {
     float x, y;
-    im_stick(xpos - xneg, ypos - yneg, m->deadzone, m->stick_antidz, m->stick_range, m->stick_round, &x, &y);
+    im_stick(xpos - xneg, ypos - yneg, m->deadzone[s], m->stick_antidz[s], m->stick_range[s], m->stick_round[s], &x,
+             &y);
     *ox = (int16_t)((inv & 1 ? -x : x) * 32767);
     *oy = (int16_t)((inv & 2 ? -y : y) * 32767);
 }
@@ -676,7 +725,8 @@ static bool mouse_stick(const ImMap *m, float *ox, float *oy)
         x /= r;
         y /= r;
     }
-    im_stick(x, y, 0, m->stick_antidz, m->stick_range, m->stick_round, ox, oy);
+    const int s = m->mouse_stick == 1 ? 0 : 1;     /* the stick it moves: that one's settings */
+    im_stick(x, y, 0, m->stick_antidz[s], m->stick_range[s], m->stick_round[s], ox, oy);
     return true;
 }
 
@@ -728,8 +778,8 @@ void im_read_mouse(const ImMap *m, int p, const bool *keys, SDL_Gamepad *pad, bo
             out->analog[i] = (uint8_t)(q < 1 ? 1 : q);
         }
     }
-    stick(m, v[IM_LRIGHT], v[IM_LLEFT], v[IM_LUP], v[IM_LDOWN], m->linvert, &out->lx, &out->ly);
-    stick(m, v[IM_RRIGHT], v[IM_RLEFT], v[IM_RUP], v[IM_RDOWN], m->rinvert, &out->rx, &out->ry);
+    stick(m, 0, v[IM_LRIGHT], v[IM_LLEFT], v[IM_LUP], v[IM_LDOWN], m->linvert, &out->lx, &out->ly);
+    stick(m, 1, v[IM_RRIGHT], v[IM_RLEFT], v[IM_RUP], v[IM_RDOWN], m->rinvert, &out->rx, &out->ry);
     float mx, my;
     if (mouse && m->mouse_stick && mouse_stick(m, &mx, &my)) {
         /* the mouse moving: its stick, the axes turned over as the stick's */

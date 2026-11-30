@@ -93,10 +93,11 @@ typedef struct ImMap {
     SDL_Keycode hotkey[IM_HOTKEYS];
     uint8_t hk_mod[IM_HOTKEYS];     /* 1 Ctrl, 2 Alt, 4 Shift: held with the key */
     int hk_pad[IM_HOTKEYS];         /* IM_HKP_* */
-    float deadzone;
-    float stick_antidz;         /* stick.antidz: the least a stick out of its dead zone gives, 0..1 */
-    float stick_range;          /* stick.range: the output's scale, 1 = the stick's own */
-    bool stick_round;           /* stick.shape=round: the stick's circle kept, not the Duke's square */
+    /* each stick's own, [0] the left one and [1] the right one (im_stick_value) */
+    float deadzone[2];
+    float stick_antidz[2];      /* the least a stick out of its dead zone gives, 0..1 */
+    float stick_range[2];       /* the output's scale, 1 = the stick's own */
+    bool stick_round[2];        /* shape "round": the stick's circle kept, not the Duke's square */
     uint8_t linvert, rinvert;   /* stick.linvert, stick.rinvert: the axes turned over, 1 X, 2 Y */
     float trigger_dz;           /* trigger.deadzone: travel ignored at the start, 0..1 */
     float trigger_full;         /* trigger.full: the travel that is already a full press */
@@ -109,6 +110,20 @@ typedef struct ImMap {
     float mouse_sens;
 } ImMap;
 void im_resolve(ImMap *m, const Config *global, const Config *game);
+
+/* The sticks' settings, each stick its own (#404): stick.ldeadzone,
+ * stick.lantidz, stick.lrange and stick.lshape for the left one, the same
+ * with "r" for the right one. The keys of before, without a side
+ * (deadzone, stick.antidz, stick.range, stick.shape), set both sticks. */
+enum { IM_SK_DEADZONE, IM_SK_ANTIDZ, IM_SK_RANGE, IM_SK_SHAPE, IM_SK_COUNT };
+const char *im_stick_key(int stick, int what);
+/* A stick's setting as it applies: the game's own (its side's key, else the
+ * one for both sticks), else the global one the same way; NULL when none
+ * is set. game may be NULL. */
+const char *im_stick_value(const Config *game, const Config *global, int stick, int what);
+/* A file's keys for both sticks turned into each side's (a side already
+ * set keeps its value), so the two can be set apart; true when it changed. */
+bool im_stick_split(Config *c);
 /* A stick's position (x, y: -1..1, up positive) as the title gets it,
  * -1..1 on each axis: the dead zone, the shape and the range applied. */
 void im_stick(float x, float y, float deadzone, float antidz, float range, bool round, float *ox, float *oy);

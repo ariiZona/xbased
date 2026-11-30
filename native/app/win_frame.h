@@ -55,7 +55,9 @@ void nc_frame_raise(void *frame, struct SDL_Window *child);
  * frame was asked for it) or a window, in turn. */
 void nc_frame_toggle_fullscreen(void *frame);
 bool nc_frame_minimized(void *frame);
-/* The session's over (back to the dashboard): the frame goes at once. */
-void nc_frame_close(void *frame);
+/* The session's over (back to the dashboard): the frame goes at once,
+ * handing the screen to to (Windows: a window, the dashboard a game started
+ * on its own started as it quit), NULL the dashboard that started it. */
+void nc_frame_close(void *frame, void *to);
 
 #endif

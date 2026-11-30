@@ -5521,6 +5521,28 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     } else {
         k.ps.wbuf = wbuf;
     }
+    /* A 2D draw at a resolution scale: positions without perspective on the
+     * frame (HleCmdDraw flat2d; a fixed-function draw's pre-transformed
+     * vertices, or a matrix whose w row has no x, y, z), no depth test that
+     * decides anything (a menu, a HUD, a font: a world's sprites and
+     * particles test it), and a texture of the console's resolution to read
+     * (a pass over scaled targets keeps their detail). Its pixel stage reads
+     * where the console reads (shader/ff.h); every other draw's pipeline has
+     * none of that code and costs what it did before it (Midnight Club 3 at
+     * 8x, uncapped: the GPU's time a frame the same with and without it) */
+    bool console_tex = false;           /* a stage reads a texture of the console's resolution */
+    for (unsigned st = 0; st < HLE_TSS_STAGES && !console_tex; st++) {
+        console_tex = c->tex[st] && !((c->tex_unset >> st) & 1) && tex_find(c->tex[st]) != NULL;
+    }
+    const bool two_d = (rt ? rt->scale : ds->scale) > 1 && console_tex &&
+                       (!ds || s->rs[RS_ZENABLE] == 0 || s->rs[RS_ZFUNC] == 0x207) &&
+                       (prog ? c->flat2d != 0
+                             : rhw || (s->mvp[3] == 0.0f && s->mvp[7] == 0.0f && s->mvp[11] == 0.0f));
+    if (s->psh) {
+        k.pk.two_d = two_d;
+    } else {
+        k.ps.two_d = two_d;
+    }
     /* A 24-bit integer depth buffer on a device without D24S8 (AMD's: its
      * image D32_SFLOAT_S8, surf.c): the pixel stage cuts the depth to the
      * buffer's steps, as the integer buffer's own conversion does. A float
@@ -5549,11 +5571,21 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
      * math the same depth on every pass, ours can come out a step off (the
      * strips' vertex order, the clip-space round trip), and the pass then
      * fails in hatched rows (Fable's terrain layers over its depth prepass).
-     * One step toward the eye absorbs it. */
+     * A few steps toward the eye absorb it. Far off, at depths near 1 where
+     * a float step is the 24-bit buffer's own step, two interpolations of the
+     * same triangle land up to a few steps apart: Prince of Persia: The Sands
+     * of Time's shadow pass over its distant buildings (the base pass's
+     * program, matrices and vertices) failed in diagonal bands that moved
+     * with the camera, its windows flickering, at one step (#483). Four steps
+     * of a 24-bit or float buffer (a couple of float steps each way, then
+     * each one's rounding to the word); one of a 16-bit buffer, whose step
+     * is 256 of those. */
     if (zt && tri && !(dbgf & 4) && !s->rs[RS_ZWRITEENABLE] &&
         (s->rs[RS_ZFUNC] == 0x203 || s->rs[RS_ZFUNC] == 0x206)) {
+        const bool d16 = ds->d.xfmt == HLE_XFMT_D16 || ds->d.xfmt == HLE_XFMT_LIN_D16;
+        const float steps = d16 ? 1.0f : 4.0f;
         zslope = bias ? zslope : 0.0f;
-        zofs = (bias ? zofs : 0.0f) + (s->rs[RS_ZFUNC] == 0x203 ? -1.0f : 1.0f);
+        zofs = (bias ? zofs : 0.0f) + (s->rs[RS_ZFUNC] == 0x203 ? -steps : steps);
         bias = true;
     }
     /* the slope is per guest pixel; the target has scale pixels to one */
@@ -5749,7 +5781,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     /* the target's scale (point sizes, texel edges) and the scaled linear
      * surfaces' (stage_slot); antialiased: texel edges as they are (ff.h) */
     pc.flags |= MIN(rs, 255u) << 16 | MIN(g_hle_rscale, 255u) << 24 |
-                (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u);
+                (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u);
     if (!g_hvk.caps.bindless) {
         fixed_bind(cb, &pc);            /* the textures a set of the draw's own */
     }

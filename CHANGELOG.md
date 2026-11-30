@@ -1,5 +1,41 @@
 # xbased changelog
 
+## 1.2.22 (2026-11)
+
+### New
+- Quit to dashboard in a game started on its own, from a shortcut, a front
+  end or the command line, opens xbased's dashboard now instead of going
+  back to the desktop (#404).
+- The in-game menu has the game's own controls, the same page it has in the
+  library, so a game's buttons can be remapped without leaving it (#404).
+- Each stick has its own range, shape, dead zone and anti dead zone (#404).
+  LB and RB pick the stick on the stick screen, so a slower right stick for
+  aiming leaves the left one as it was. What you had set carries over to
+  both.
+
+### Fixes
+- Cars reflected an old picture instead of the road around them in Need for
+  Speed Underground, Burnout Revenge, Burnout 3 and Forza, and Project
+  Gotham Racing showed reflections only in its demo (#388, #166). Underground
+  and PGR make their reflection cube in the menus and draw its faces another
+  way in a race, and the emulator kept those faces apart from the cube. The
+  cube's faces were also drawn with a depth buffer left at the console's
+  resolution while the faces were at the internal one, so every frame only
+  a corner of each face was drawn again. Burnout Revenge's cars reflected
+  the car select garage on every road.
+- Prince of Persia: The Sands of Time: the shadows on distant buildings
+  flickered as you moved (#483). The game draws the level a second time for
+  its shadows and keeps only the pixels at the same depth as the first time,
+  and far away the two came out a few steps apart.
+- 2D text at a higher internal resolution reads every letter the same way
+  (Prince of Persia's menus had sharp and soft letters in one word), and
+  only flat 2D draws do that work now, which brings Midnight Club 3 back to
+  1.2.18's GPU time (#483, #482).
+- The dashboard could take 17 seconds to draw its first screen in a well
+  used folder. It looked through the hard disk, the states and the shader
+  cache at every start for files an update leaves behind, and now does that
+  only after an update.
+
 ## 1.2.21 (2026-11)
 
 ### Fixes

@@ -17,8 +17,11 @@ int dash_run(SDL_Window *win, const char *exe);
  * its picture, blurred; otherwise (frame_bmp: its last frame) on a renderer
  * of its own in win, whose presenter let it go. What the player chose, and
  * for a state the slot. Settings changed are saved to the files; live (may
- * be NULL), each frame, has the ones being changed, to show at once. */
-enum { DASH_INGAME_RESUME, DASH_INGAME_SAVE, DASH_INGAME_LOAD, DASH_INGAME_RESTART, DASH_INGAME_QUIT };
+ * be NULL), each frame, has the ones being changed, to show at once.
+ * QUIT is the menu's Quit to dashboard, EXIT the window closed while the
+ * menu was up. */
+enum { DASH_INGAME_RESUME, DASH_INGAME_SAVE, DASH_INGAME_LOAD, DASH_INGAME_RESTART, DASH_INGAME_QUIT,
+       DASH_INGAME_EXIT };
 struct Config;
 /* Full screen in the in-game menu (F11, Alt+Enter): this instead of the
  * window's own, when the game's window is inside a frame (win_frame.h) */

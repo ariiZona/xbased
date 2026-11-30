@@ -42,6 +42,7 @@
 #include "native/app/win_frame.h"
 #ifndef _WIN32
 #include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #endif
 #include "native/app/win_auto.h"
@@ -312,12 +313,16 @@ static void make_hdd(const char *root)
  * window in XBASED_DASH_HWND. The grant alone left the dashboard without
  * the gamepad on an ROG Xbox Ally X. While this process still has the
  * foreground: before its window hides (hidden, another window has it). */
+/* (a dashboard this game started as it quit, start_dashboard: the window
+ * the screen goes to in place of XBASED_DASH_HWND's) */
+static void *g_hand_to;
+
 static void give_foreground(bool to_dash)
 {
 #ifdef _WIN32
     AllowSetForegroundWindow(ASFW_ANY);
-    const char *e = to_dash ? getenv("XBASED_DASH_HWND") : NULL;
-    HWND h = e ? (HWND)(uintptr_t)strtoull(e, NULL, 16) : NULL;
+    const char *e = to_dash && !g_hand_to ? getenv("XBASED_DASH_HWND") : NULL;
+    HWND h = !to_dash ? NULL : g_hand_to ? (HWND)g_hand_to : e ? (HWND)(uintptr_t)strtoull(e, NULL, 16) : NULL;
     if (h && IsWindow(h)) {
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
@@ -386,7 +391,7 @@ static _Noreturn void exit_now(int code)
     paused_note();
     const bool closing = g_frame && !(code & 0x40000000) && !g_frame_keep;
     if (closing) {
-        nc_frame_close(g_frame);    /* the session's end: the frame hands the screen back to the dashboard */
+        nc_frame_close(g_frame, g_hand_to);    /* the session's end: the frame hands the screen back to the dashboard */
     }
     fflush(NULL);
 #ifdef _WIN32
@@ -1500,12 +1505,152 @@ static void live_cfg(const struct Config *global, const struct Config *game)
     apply_cfg(global, game, false);
 }
 
-static void quit_to_dash(SDL_Window *win)
+/* The dashboard that started this game, still there to come back to. A
+ * game started on its own (a desktop shortcut, a front end like Playnite,
+ * the command line) has none. */
+static bool dash_waiting(void)
+{
+    const char *e = getenv("XBASED_DASH_PID");
+    const unsigned long pid = e && e[0] ? strtoul(e, NULL, 10) : 0;
+    if (!pid) {
+        return false;
+    }
+#ifdef _WIN32
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) {
+        return false;
+    }
+    const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return alive;
+#else
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+#endif
+}
+
+#ifdef _WIN32
+typedef struct {
+    DWORD pid;
+    HWND h;
+} WinOf;
+
+/* the first visible top-level window of a process */
+static BOOL CALLBACK win_of(HWND h, LPARAM p)
+{
+    WinOf *w = (WinOf *)p;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid == w->pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) {
+        w->h = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+#endif
+
+/* Quit to dashboard in a game started on its own went to the desktop,
+ * since no dashboard was waiting for it. Now it starts one, and this
+ * process goes once that one's window has drawn, handing it the screen
+ * and the keyboard (#404). */
+static void start_dashboard(void)
+{
+    /* the session's own, which the dashboard's games make again */
+    static const char *const k_session[] = {"XBASED_FRAME_HWND", "XBASED_FRAME_TOKEN", "XBASED_FRAME_XID",
+                                            "XBASED_DESKTOP_HZ", "XBASED_ASLR_RUN",   "XBASED_HOLD",
+                                            "XBASED_RECT",       "XBASED_PAUSED_FILE"};
+    for (unsigned i = 0; i < sizeof(k_session) / sizeof(k_session[0]); i++) {
+#ifdef _WIN32
+        SetEnvironmentVariableA(k_session[i], NULL);
+#else
+        unsetenv(k_session[i]);
+#endif
+    }
+    nc_log("xbased-app", "started on its own, no dashboard waits for it: one started to go back to");
+#ifdef _WIN32
+    char exe[MAX_PATH], cmd[MAX_PATH + 4];
+    GetModuleFileNameA(NULL, exe, sizeof(exe));
+    snprintf(cmd, sizeof(cmd), "\"%s\"", exe);
+    char ev_name[96];
+    snprintf(ev_name, sizeof(ev_name), "Local\\xbased-dash-%lu-%llu", (unsigned long)GetCurrentProcessId(),
+             (unsigned long long)GetTickCount64());
+    HANDLE ev = CreateEventA(NULL, TRUE, FALSE, ev_name);
+    SetEnvironmentVariableA("XBASED_READY", ev ? ev_name : NULL);
+    PROCESS_INFORMATION pi;
+    const bool ok = xb_spawn(exe, cmd, g_exe_dir, &pi);
+    SetEnvironmentVariableA("XBASED_READY", NULL);
+    if (!ok) {
+        nc_log("xbased-app", "the dashboard couldn't start (error %lu)", GetLastError());
+        if (ev) {
+            CloseHandle(ev);
+        }
+        return;
+    }
+    AllowSetForegroundWindow(pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    wait_next_run(ev, pi.hProcess);
+    WinOf w = {pi.dwProcessId, NULL};
+    EnumWindows(win_of, (LPARAM)&w);
+    g_hand_to = w.h;
+    CloseHandle(pi.hProcess);
+#else
+    /* the AppImage itself, not its mounted copy, which goes with this
+     * session's first process */
+    const char *ai = getenv("APPIMAGE");
+    char self[PATH_MAX];
+    const char *exe = ai && ai[0] ? ai : NULL;
+    if (!exe) {
+        const ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+        if (n <= 0) {
+            return;
+        }
+        self[n] = 0;
+        exe = self;
+    }
+    int rp[2] = {-1, -1};
+    if (pipe(rp) == 0) {
+        char fd[16];
+        snprintf(fd, sizeof(fd), "%d", rp[1]);
+        setenv("XBASED_READY_FD", fd, 1);
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        if (rp[0] >= 0) {
+            close(rp[0]);
+        }
+        /* an AppImage run with --appimage-extract-and-run (no FUSE): the
+         * dashboard the same way, or it couldn't mount itself */
+        const char *ad = getenv("APPDIR");
+        if (exe == ai && ad && strstr(ad, "/appimage_extracted_")) {
+            setenv("APPIMAGE_EXTRACT_AND_RUN", "1", 1);
+        }
+        setsid();   /* a session of its own: not ended with the game's */
+        execl(exe, exe, (char *)NULL);
+        _exit(127);
+    }
+    unsetenv("XBASED_READY_FD");
+    if (rp[1] >= 0) {
+        close(rp[1]);
+    }
+    if (pid > 0 && rp[0] >= 0) {
+        wait_next_run((void *)(intptr_t)(rp[0] + 1), (void *)(intptr_t)pid);
+    }
+    if (rp[0] >= 0) {
+        close(rp[0]);
+    }
+#endif
+}
+
+/* asked: the menu's Quit to dashboard (else the window closed while the
+ * menu was up, which ends a game started on its own as before) */
+static void quit_to_dash(SDL_Window *win, bool asked)
 {
     /* straight out: nothing of the run is taken back first (the
      * presenter's swapchain, the paused threads), so nothing can hold the
      * window */
     nc_log("xbased-app", "quit to the dashboard");
+    if (asked && !dash_waiting()) {
+        start_dashboard();
+    }
     if (!g_frame) {
         give_foreground(true);  /* else the frame hands it back (exit_now) */
     }
@@ -1536,9 +1681,9 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         pads_resync();
         play_pointer_off();
         nc_auto_resync();
-        if (act == DASH_INGAME_QUIT) {
+        if (act == DASH_INGAME_QUIT || act == DASH_INGAME_EXIT) {
             fx_out();
-            quit_to_dash(win);
+            quit_to_dash(win, act == DASH_INGAME_QUIT);
         }
         if (act == DASH_INGAME_RESTART) {
             fx_out();
@@ -1576,8 +1721,8 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     const int act = dash_ingame(win, g_key, title ? title + 1 : g_disc, pic, &slot, NULL);
     pads_resync();
     remove(pic);
-    if (act == DASH_INGAME_QUIT) {
-        quit_to_dash(win);
+    if (act == DASH_INGAME_QUIT || act == DASH_INGAME_EXIT) {
+        quit_to_dash(win, act == DASH_INGAME_QUIT);
     }
     play_pointer_off();   /* the game doesn't use the mouse; the menu may have shown it */
     nc_auto_resync();

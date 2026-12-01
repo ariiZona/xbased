@@ -1464,7 +1464,16 @@ static VkComponentMapping swz_components(uint32_t swz)
  * resolution, each texel the mean of the pixels the scaled image has for it
  * (zread.c hle_box_pass), made again when the target was written since
  * (wgen). The target they draw is at guest resolution: nothing finer than a
- * guest texel could be kept there.
+ * guest texel could be kept there. Or the target itself, at the scale, by a
+ * pass that writes only its alpha: Delta Force: Black Hawk Down embosses its
+ * menus' paper in the frame's alpha, the frame's light less its light 1.3
+ * texels down and right, and the paper, a 1024 x 512 texture drawn over the
+ * 640 x 480 frame as the console reads it (shader/ff.h snap2d), is one colour
+ * over each guest pixel's block: from 4x on, each tap took one block whole
+ * and the difference came in steps, a grid of white dashes over every lit
+ * sheet where 1x has an even grain (#520). A pass that writes the colour it
+ * taps (a blur of the frame, its distortion) keeps reading it at the scale,
+ * the frame's detail its own.
  */
 #define GCOPY_MAX 4
 static struct {
@@ -1497,10 +1506,14 @@ static HleVkSurf *tap_source(const HleCmdDraw *c, unsigned st, uint32_t rt_id)
     if (!(c->taps >> st & 1) || (c->tex_ord >> 2 * st & 3)) {
         return NULL;
     }
-    HleVkSurf *ts = tex_surface(c->tex[st], rt_id), *rt;
-    if (!ts || ts->scale <= 1 || ts->general || ts->nlevels > 1 ||
+    HleVkSurf *rt = hle_surf_get(rt_id);
+    /* (the target drawn: by a pass that writes only its alpha) */
+    const bool own = c->tex[st] == rt_id && rt && !tex_find(rt_id) && g_dr.st_valid &&
+                     (g_dr.st.rs[RS_COLORWRITEENABLE] & 0x00FFFFFFu) == 0;
+    HleVkSurf *ts = own ? rt : tex_surface(c->tex[st], rt_id);
+    if (!ts || !ts->img || ts->scale <= 1 || ts->general || ts->nlevels > 1 || ts->d.parent ||
         !(ts->aspect & VK_IMAGE_ASPECT_COLOR_BIT) || ts->w < ts->scale || ts->h < ts->scale ||
-        !(rt = hle_surf_get(rt_id)) || rt->scale != 1) {
+        !rt || (rt->scale != 1 && !own)) {
         return NULL;
     }
     return ts;
@@ -1650,7 +1663,7 @@ bool hle_draw_tex_needs_prep(const HleCmdDraw *c, uint32_t rt_id)
                              : s->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)) {
             return true;
         }
-        if (s && (c->taps >> st & 1) && tap_source(c, st, rt_id) && gc_cur(c, st, rt_id) < 0) {
+        if ((c->taps >> st & 1) && tap_source(c, st, rt_id) && gc_cur(c, st, rt_id) < 0) {
             return true;                /* its guest-resolution copy, made again */
         }
     }
@@ -1729,7 +1742,8 @@ bool hle_draw_snap_needed(const HleCmdDraw *c, uint32_t rt_id)
     unsigned m = 0;
     for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
         unsigned mode = (g_dr.st.rs[HLE_PS_TEXMODES] >> (5 * st)) & 0x1F;
-        if (c->tex[st] == rt_id && samples(mode)) {
+        /* (taps reading its guest-resolution copy: tap_source) */
+        if (c->tex[st] == rt_id && samples(mode) && gc_cur(c, st, rt_id) < 0) {
             m |= 1u << st;
         }
     }
@@ -3831,6 +3845,10 @@ static uint32_t stage_slot(const HleCmdDraw *c, unsigned st, uint32_t rt_id, uin
     if (tx) {
         slot = tx->slot;
         *flags |= tx->linear ? 1u << st : 0;
+    } else if (c->tex[st] == rt_id && (c->taps >> st & 1) && (g = gc_cur(c, st, rt_id)) >= 0) {
+        slot = g_gc[g].slot;            /* the target's copy at guest resolution (its taps: tap_source) */
+        *flags |= (c->tex_lin >> st & 1) ? 1u << st : 0;
+        g_gc[g].used = hle_back_submits() + 1;
     } else if (c->tex[st] == rt_id && g_snap_cur >= 0 && g_snap_rt == rt_id &&
                (rt = hle_surf_get(rt_id)) != NULL) {
         slot = g_snap[g_snap_cur].slot;  /* the target, copied before the draw */
@@ -4812,6 +4830,22 @@ static void dc_detail(const HleCmdDraw *c, const PipeKey *k)
         if (c->attr[a] & 0xF0) {
             fprintf(f, "  location %u: format 0x%02x binding %u offset %u\n", a, c->attr[a] & 0xFF,
                     (c->attr[a] >> 8) & 0xFF, c->attr[a] >> 16);
+        }
+    }
+    /* the first vertices of each binding, as floats */
+    for (unsigned b = 0; b < c->nbind && b < HLE_DRAW_MAX_BIND; b++) {
+        const unsigned st = c->bind_stride[b];
+        if (!st || st > 256 || (uint64_t)c->bind_off[b] + 8ull * st > g_harena.alloc.size) {
+            continue;
+        }
+        fprintf(f, "  binding %u's first vertices:\n", b);
+        for (unsigned v = 0; v < 8; v++) {
+            const float *p = (const float *)(g_harena.map + c->bind_off[b] + v * st);
+            fprintf(f, "   ");
+            for (unsigned i = 0; i < st / 4; i++) {
+                fprintf(f, " %g", p[i]);
+            }
+            fprintf(f, "\n");
         }
     }
     if (c->vsh) {
@@ -5796,14 +5830,15 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
      * same triangle land up to a few steps apart: Prince of Persia: The Sands
      * of Time's shadow pass over its distant buildings (the base pass's
      * program, matrices and vertices) failed in diagonal bands that moved
-     * with the camera, its windows flickering, at one step (#483). Four steps
-     * of a 24-bit or float buffer (a couple of float steps each way, then
-     * each one's rounding to the word); one of a 16-bit buffer, whose step
-     * is 256 of those. */
+     * with the camera, its windows flickering, at one step (#483), and the
+     * shade under a far ledge on its right still came and went in stripes at
+     * four: there the two passes land five to eight steps apart, the same
+     * picture from eight steps on. Sixteen steps of a 24-bit or float buffer,
+     * twice that; one of a 16-bit buffer, whose step is 256 of those. */
     if (zt && tri && !(dbgf & 4) && !s->rs[RS_ZWRITEENABLE] &&
         (s->rs[RS_ZFUNC] == 0x203 || s->rs[RS_ZFUNC] == 0x206)) {
         const bool d16 = ds->d.xfmt == HLE_XFMT_D16 || ds->d.xfmt == HLE_XFMT_LIN_D16;
-        const float steps = d16 ? 1.0f : 4.0f;
+        const float steps = d16 ? 1.0f : 16.0f;
         zslope = bias ? zslope : 0.0f;
         zofs = (bias ? zofs : 0.0f) + (s->rs[RS_ZFUNC] == 0x203 ? -steps : steps);
         bias = true;

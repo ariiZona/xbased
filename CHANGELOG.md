@@ -1,5 +1,38 @@
 # xbased changelog
 
+## 1.2.28 (2026-12)
+
+### Fixes
+- Prince of Persia: The Sands of Time, coming out of the corridor into the
+  courtyard: the shade under the ledges on the building to the right, and on
+  some of the far window frames, came and went in stripes (#483). The game's
+  shadow pass draws those surfaces a second time and keeps only the pixels
+  that land on the same depth as the first, and there the two passes came
+  out further apart than the room 1.2.22 gave them. That room is now four
+  times as large, and the shade stays put every frame.
+- Fable: The Lost Chapters drew its fog in flat horizontal bands, in
+  Snowspire and the Northern Wastes (#512). The fog is a volume texture the
+  game describes as DXT1 while its bytes are DXT3 blocks at half the depth,
+  so read as DXT1 every other layer came out empty. Such a volume is now
+  read as the DXT3 it holds, and the fog is smooth.
+- Delta Force: Black Hawk Down ran its intro movies and menus at 9 fps
+  (#520). The game never flips there. It copies each finished frame into
+  the one on screen, or draws straight into it on the mission briefings,
+  and those frames only reached the screen when nothing else had for a
+  tenth of a second. A copy over the whole frame on screen is now shown at
+  the vblank it lands in, and a title that has stopped flipping gets its
+  screen looked at every vblank, so all of it runs at 60. Conker's loading
+  screen moves its bar that way too.
+- Delta Force: Black Hawk Down's menus had a grid of white dashes over the
+  lit paper above 2x (#520). The light on each sheet is embossed from the
+  frame itself, two readings of it a texel apart, and at the scale those
+  readings fell on the edges of each console pixel's block. They now read
+  the frame at the console's resolution, and the paper is as even as at 1x.
+- A savestate loaded into a game that doesn't flip showed nothing new after
+  it, the picture left frozen until the game flipped again (Delta Force:
+  Black Hawk Down's menus and briefings). The frame the display points at
+  is now taken as the one on screen.
+
 ## 1.2.27 (2026-12)
 
 ### New

@@ -64,6 +64,35 @@ static int g_trans_dir = 1;
 static SDL_Gamepad *g_pads[8];
 static SDL_JoystickID g_last_pad;
 
+/* The controllers open as SDL has them connected now: one plugged in while a
+ * game ran (its events only drained here then) or whose event went by is
+ * opened, one gone is closed. A controller connected during a game drove the
+ * game and not the menu after it (#514). */
+static void pads_sync(void)
+{
+    for (int i = 0; i < 8; i++) {
+        if (g_pads[i] && !SDL_GamepadConnected(g_pads[i])) {
+            SDL_CloseGamepad(g_pads[i]);
+            g_pads[i] = NULL;
+        }
+    }
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int k = 0; ids && k < n; k++) {
+        bool open = false;
+        for (int i = 0; i < 8 && !open; i++) {
+            open = g_pads[i] && SDL_GetGamepadID(g_pads[i]) == ids[k];
+        }
+        for (int i = 0; i < 8 && !open; i++) {
+            if (!g_pads[i]) {
+                g_pads[i] = SDL_OpenGamepad(ids[k]);
+                open = true;
+            }
+        }
+    }
+    SDL_free(ids);
+}
+
 SDL_Gamepad *dash_active_pad(void)
 {
     for (int i = 0; i < 8; i++) {
@@ -527,10 +556,16 @@ static void poll_input(void)
             cursor(true);
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
-            for (int i = 0; i < 8; i++) {
-                if (!g_pads[i]) {
-                    g_pads[i] = SDL_OpenGamepad(e.gdevice.which);
-                    break;
+            {
+                bool open = false;  /* (opened already by pads_sync) */
+                for (int i = 0; i < 8 && !open; i++) {
+                    open = g_pads[i] && SDL_GetGamepadID(g_pads[i]) == e.gdevice.which;
+                }
+                for (int i = 0; i < 8 && !open; i++) {
+                    if (!g_pads[i]) {
+                        g_pads[i] = SDL_OpenGamepad(e.gdevice.which);
+                        open = true;
+                    }
                 }
             }
             dash_toast_row_done("pad.dc");      /* a controller back: its notice goes */
@@ -568,6 +603,8 @@ static void poll_input(void)
             case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: in->rb |= down; break;
             case SDL_GAMEPAD_BUTTON_START: in->start |= down; break;
             case SDL_GAMEPAD_BUTTON_BACK: in->view |= down; break;
+            case SDL_GAMEPAD_BUTTON_LEFT_STICK: in->ls |= down; break;
+            case SDL_GAMEPAD_BUTTON_RIGHT_STICK: in->rs |= down; break;
             default: break;
             }
             break;
@@ -1475,11 +1512,22 @@ void opt_choice(List *l, enum UiStr label, const char *key, const char *const *v
     opt_choice_avail(l, label, key, vals, names, n, def, NULL, 0);
 }
 
+/* the next opt_choice's value for a game whose setting is unset: its own
+ * default instead of the global one (opt_next_game_default) */
+static const char *g_game_def;
+
+void opt_next_game_default(const char *v)
+{
+    g_game_def = v;
+}
+
 void opt_choice_avail(List *l, enum UiStr label, const char *key, const char *const *vals, const char *const *names,
                       int n, const char *def, const bool *avail, enum UiStr why)
 {
     Config *c = edited();
     const char *v = cfg_get(c, key), *gv = cfg_get(&D.global, key);
+    const char *game_def = D.editing_game ? g_game_def : NULL;
+    g_game_def = NULL;
     ChoiceCtx ctx = {vals, names, n, def};
     char text[256];
     const bool shown = avail && g_unavail.key && !strcmp(g_unavail.key, key) && g_unavail.pos >= 0 &&
@@ -1488,6 +1536,8 @@ void opt_choice_avail(List *l, enum UiStr label, const char *key, const char *co
         /* the value stepped on, greyed, its help why; the setting as it was */
         snprintf(text, sizeof(text), "%s", names[D.editing_game ? g_unavail.pos - 1 : g_unavail.pos]);
         list_next_off(LIST_OFF_VALUE, why);
+    } else if (game_def && !v) {
+        snprintf(text, sizeof(text), "%s (%s)", T(S_DEFAULT_GAME), choice_name(game_def, &ctx));
     } else {
         value_text(D.editing_game ? v : (v ? v : def), gv ? gv : def, choice_name, &ctx, text, sizeof(text));
     }
@@ -2377,6 +2427,13 @@ static void scr_games(void)
     if (D.in.view) {
         dash_find_next_view();
     }
+    if (D.in.ls || D.in.rs) {
+        /* the hidden games shown or left out, without the search (#516) */
+        const bool show = !cfg_bool(&D.global, "ui.showhidden", false);
+        cfg_set_bool(&D.global, "ui.showhidden", show);
+        cfg_save(&D.global);
+        dash_toast(T(show ? S_HIDDEN_SHOWN : S_HIDDEN_LEFT_OUT));
+    }
     if (!total) {
         /* (every game hidden: not "no games yet", Search shows them) */
         ui_text(W / 2, H * 0.45f, lib_scanning() ? T(S_SCANNING) : nhid ? T(S_ALL_HIDDEN) : T(S_NO_GAMES), 26,
@@ -3113,9 +3170,12 @@ int dash_run(SDL_Window *win, const char *exe)
         /* box art for games without, once the scan is done (lib_poll) */
     }
     bool was_scanning = true;
+    bool was_child = false;
+    double pads_at = 0;
     while (!D.quit) {
         lib_set_busy(child_running());  /* the scan goes on while a game plays, gently */
         if (child_running()) {
+            was_child = true;
             SDL_Event e;
             while (SDL_PollEvent(&e)) {
                 if (e.type == SDL_EVENT_QUIT) {
@@ -3135,6 +3195,11 @@ int dash_run(SDL_Window *win, const char *exe)
             wait_child();
             SDL_Delay(50);
             continue;
+        }
+        if (was_child || ui_time() >= pads_at) {
+            pads_sync();        /* (a game ended, or once a second) */
+            was_child = false;
+            pads_at = ui_time() + 1.0;
         }
         poll_input();
         auto_poll();

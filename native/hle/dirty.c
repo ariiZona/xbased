@@ -475,7 +475,7 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
         if (nb == 2 || (nb == 1 && nc_ram_emulate(g_vm, info, ucontext, guest_stored))) {
             return true;                    /* (2: the page given back, the access runs again) */
         }
-        hle_mem_stale_access_rw(pa, !known || store);
+        hle_mem_stale_access_rw(pa, known ? store : !nc_ram_fault_reads(info, ucontext));
         return true;
     }
     if (nc_vm_guest_ro_has(g_vm, (uint32_t)guest)) {

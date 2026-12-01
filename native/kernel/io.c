@@ -1022,6 +1022,17 @@ int nc_io_title_device_mode(uint32_t title_id, const char *name)
     return 0;
 }
 
+/* The titles whose disc is fast unless their own settings say otherwise
+ * (app/win_main.c game_options): Halo 2 formats its secondary cache drive
+ * (N:) at every boot, as XMountSecondaryUtilityDrive always does, and copies
+ * about 500 MB of maps there from the disc in the background; at the
+ * drive's speed a mission started soon after boot waited minutes for it
+ * (#517). */
+bool nc_io_title_disc_fast(uint32_t title_id)
+{
+    return title_id == 0x4D530064;      /* Halo 2, every edition */
+}
+
 void nc_io_title_device_time(uint32_t title_id, const char *name)
 {
     const int mode = nc_io_title_device_mode(title_id, name);

@@ -1460,6 +1460,226 @@ void xi_start_folder(const char *folder, const char *toml, const char *hdd)
     }
 }
 
+/* ---- downloads and title updates from a folder (#516): E:\TDATA, a folder
+ * holding it, a title's folder in it (its $c downloads, its $u updates), its
+ * $c or $u folder, or one download's folder (its ContentMeta.xbx names the
+ * title), copied into Partition1's TDATA as they are; their ContentMeta.xbx
+ * signed for this console after (xi_resign_downloads). No keys are needed. */
+
+/* p's last part, with either separator, a trailing one left out */
+static void last_part(const char *p, char *out, size_t n)
+{
+    char t[1100];
+    snprintf(t, sizeof(t), "%s", p);
+    size_t l = strlen(t);
+    while (l > 1 && (t[l - 1] == '/' || t[l - 1] == '\\')) {
+        t[--l] = 0;
+    }
+    const char *a = strrchr(t, '/'), *b = strrchr(t, '\\');
+    const char *s = a > b ? a : b;
+    snprintf(out, n, "%s", s ? s + 1 : t);
+}
+
+/* p's folder above it ("" at the top) */
+static void parent_of(const char *p, char *out, size_t n)
+{
+    snprintf(out, n, "%s", p);
+    size_t l = strlen(out);
+    while (l > 1 && (out[l - 1] == '/' || out[l - 1] == '\\')) {
+        out[--l] = 0;
+    }
+    char *a = strrchr(out, '/'), *b = strrchr(out, '\\');
+    char *s = a > b ? a : b;
+    if (s) {
+        *s = 0;
+    } else {
+        out[0] = 0;
+    }
+}
+
+/* A file copied in slices (downloads are larger than saves); false: it
+ * couldn't be written */
+static bool copy_file_stream(const char *src, const char *dst)
+{
+    SDL_IOStream *in = SDL_IOFromFile(src, "rb");
+    if (!in) {
+        return true;    /* unreadable: left out */
+    }
+    SDL_IOStream *out = SDL_IOFromFile(dst, "wb");
+    if (!out) {
+        SDL_CloseIO(in);
+        return false;
+    }
+    static uint8_t buf[1 << 20];
+    bool ok = true;
+    for (;;) {
+        const size_t n = SDL_ReadIO(in, buf, sizeof(buf));
+        if (!n) {
+            break;
+        }
+        if (SDL_WriteIO(out, buf, n) != n) {
+            ok = false;
+            break;
+        }
+    }
+    SDL_CloseIO(in);
+    ok = SDL_CloseIO(out) && ok;
+    return ok;
+}
+
+static void copy_content_tree(Run *r, const char *from, const char *to, int depth)
+{
+    if (depth > 8 || r->failed) {
+        return;
+    }
+    SDL_CreateDirectory(to);
+    int n = 0;
+    char **names = SDL_GlobDirectory(from, NULL, 0, &n);
+    for (int i = 0; names && i < n && !r->failed; i++) {
+        char src[1300], dst[1300];
+        if (strpbrk(names[i], "/\\")) {
+            continue;   /* (the glob lists the whole tree: this level's own, the call below the rest) */
+        }
+        snprintf(src, sizeof(src), "%s/%s", from, names[i]);
+        snprintf(dst, sizeof(dst), "%s/%s", to, names[i]);
+        SDL_PathInfo pi;
+        if (!SDL_GetPathInfo(src, &pi)) {
+            continue;
+        }
+        if (pi.type == SDL_PATHTYPE_DIRECTORY) {
+            copy_content_tree(r, src, dst, depth + 1);
+            continue;
+        }
+        if (pi.type != SDL_PATHTYPE_FILE) {
+            continue;
+        }
+        if (!copy_file_stream(src, dst)) {
+            r->failed = true;
+            snprintf(r->err, sizeof(r->err), "%s can't be written", dst);
+            break;
+        }
+        const time_t t = (time_t)(pi.modify_time / 1000000000);
+        struct utimbuf u = {t, t};
+        utime(dst, &u);
+        r->nfiles++;
+    }
+    SDL_free(names);
+}
+
+/* src into TDATA/<id>[/sub] */
+static void copy_content(Run *r, const char *src, uint32_t id, const char *tdata, const char *sub)
+{
+    char to[1400];
+    snprintf(to, sizeof(to), "%s/%08x", tdata, id);
+    if (sub && sub[0]) {
+        SDL_CreateDirectory(to);
+        const size_t l = strlen(to);
+        snprintf(to + l, sizeof(to) - l, "/%s", sub);
+    }
+    copy_content_tree(r, src, to, 0);
+    add_title(r, id);
+}
+
+static void copy_content_titles(Run *r, const char *dir, const char *tdata)
+{
+    int n = 0;
+    char **names = SDL_GlobDirectory(dir, NULL, 0, &n);
+    for (int i = 0; names && i < n && !r->failed; i++) {
+        char src[1300];
+        snprintf(src, sizeof(src), "%s/%s", dir, names[i]);
+        if (hex8(names[i]) && is_dir(src)) {
+            copy_content(r, src, (uint32_t)strtoul(names[i], NULL, 16), tdata, NULL);
+        }
+    }
+    SDL_free(names);
+}
+
+/* the title ID a download's ContentMeta.xbx names (at 0x24), 0 if none */
+static uint32_t meta_title(const char *dir)
+{
+    char p[1300];
+    snprintf(p, sizeof(p), "%s/ContentMeta.xbx", dir);
+    size_t len = 0;
+    uint8_t *d = load(p, &len);
+    const uint32_t id = d && len >= 0x28 ? rd32le(d + 0x24) : 0;
+    SDL_free(d);
+    return id;
+}
+
+static int content_thread(void *arg)
+{
+    (void)arg;
+    XiReport rep = {0};
+    rep.content = true;
+    Run *r = calloc(1, sizeof(Run));
+    char p1[1200], tdata[1300], base[300], up[1100], upbase[300], sub[1300];
+    uint32_t id;
+    if (!r) {
+        snprintf(rep.error, sizeof(rep.error), "out of memory");
+        goto out;
+    }
+    snprintf(p1, sizeof(p1), "%s/Partition1", g_hdd);
+    SDL_CreateDirectory(p1);
+    area_dir(p1, "TDATA", tdata, sizeof(tdata));
+    SDL_CreateDirectory(tdata);
+    last_part(g_folder, base, sizeof(base));
+    parent_of(g_folder, up, sizeof(up));
+    last_part(up, upbase, sizeof(upbase));
+    area_dir(g_folder, "TDATA", sub, sizeof(sub));
+    if (is_dir(sub)) {
+        copy_content_titles(r, sub, tdata);                 /* a folder holding TDATA */
+    } else if (!SDL_strcasecmp(base, "TDATA")) {
+        copy_content_titles(r, g_folder, tdata);
+    } else if (hex8(base)) {
+        copy_content(r, g_folder, (uint32_t)strtoul(base, NULL, 16), tdata, NULL);
+    } else if ((!SDL_strcasecmp(base, "$c") || !SDL_strcasecmp(base, "$u")) && hex8(upbase)) {
+        copy_content(r, g_folder, (uint32_t)strtoul(upbase, NULL, 16), tdata,
+                     base[1] == 'u' || base[1] == 'U' ? "$u" : "$c");
+    } else if ((id = meta_title(g_folder)) != 0) {
+        char where[400];
+        snprintf(where, sizeof(where), "$c/%s", base);      /* one download */
+        copy_content(r, g_folder, id, tdata, where);
+    } else {
+        copy_content_titles(r, g_folder, tdata);            /* title folders */
+    }
+    if (r->failed) {
+        snprintf(rep.error, sizeof(rep.error), "%s", r->err);
+        goto out;
+    }
+    if (!r->ntitles || !r->nfiles) {
+        snprintf(rep.error, sizeof(rep.error), "no downloads or updates in %s (E:\\TDATA, a title ID's folder in it, "
+                 "or a download's folder with its ContentMeta.xbx)", g_folder);
+        goto out;
+    }
+    for (int i = 0; i < r->ntitles; i++) {
+        rep.resigned += xi_resign_downloads(g_hdd, r->titles[i]);
+    }
+    rep.files = r->nfiles;
+    rep.titles = r->ntitles;
+    rep.ok = true;
+out:
+    free(r);
+    g_report = rep;
+    SDL_SetAtomicInt(&g_have_report, 1);
+    SDL_SetAtomicInt(&g_running, 0);
+    return 0;
+}
+
+void xi_start_content(const char *folder, const char *hdd)
+{
+    if (!SDL_CompareAndSwapAtomicInt(&g_running, 0, 1)) {
+        return;
+    }
+    snprintf(g_folder, sizeof(g_folder), "%s", folder);
+    snprintf(g_hdd, sizeof(g_hdd), "%s", hdd);
+    SDL_Thread *t = SDL_CreateThread(content_thread, "content-import", NULL);
+    if (t) {
+        SDL_DetachThread(t);
+    } else {
+        SDL_SetAtomicInt(&g_running, 0);
+    }
+}
+
 void xi_start(const char *toml, const char *hdd)
 {
     if (!SDL_CompareAndSwapAtomicInt(&g_running, 0, 1)) {

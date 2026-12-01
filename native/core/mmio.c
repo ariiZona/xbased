@@ -220,6 +220,11 @@ bool nc_ram_access_span(const NcVm *vm, const siginfo_t *info, void *ucontext, u
     return true;
 }
 
+bool nc_ram_fault_reads(const siginfo_t *info, void *ucontext)
+{
+    return nc_x64_fault_reads(ucontext, (uint64_t)(uintptr_t)info->si_addr);
+}
+
 bool nc_ram_emulate(NcVm *vm, const siginfo_t *info, void *ucontext,
                     void (*stored)(uint32_t pa, uint32_t n))
 {

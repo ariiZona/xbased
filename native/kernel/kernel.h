@@ -699,6 +699,8 @@ void nc_io_set_device_time(int mode);
 void nc_io_title_device_time(uint32_t title_id, const char *name);
 /* ... the mode a title gets by default (0: none of its own); name may be NULL */
 int nc_io_title_device_mode(uint32_t title_id, const char *name);
+/* Whether the title's disc is fast unless its own settings choose (io.c) */
+bool nc_io_title_disc_fast(uint32_t title_id);
 /* A file object's handle closed (ob.c). */
 void nc_io_close(NcKernel *k, uint32_t object);
 /* Completes the overlapped disc reads the reader thread finished (cheap when

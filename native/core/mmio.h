@@ -38,6 +38,9 @@ bool nc_mmio_fault(const NcVm *vm, const siginfo_t *info, void *ucontext);
  * decoder doesn't know the instruction or its bytes aren't on one page. */
 bool nc_ram_access_span(const NcVm *vm, const siginfo_t *info, void *ucontext, uint32_t *lo,
                         uint32_t *hi, bool *store);
+/* Whether the faulting access only reads (a copy's source included, which
+ * nc_ram_access_span turns down); false if unsure. */
+bool nc_ram_fault_reads(const siginfo_t *info, void *ucontext);
 /* ... that access done through the host's view of RAM (the guest's page
  * keeps its protection), stored(pa, n) told before each store, and the
  * guest resumed after the instruction. False if it can't be (the caller

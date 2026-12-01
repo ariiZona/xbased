@@ -1,5 +1,47 @@
 # xbased changelog
 
+## 1.2.27 (2026-12)
+
+### New
+- Memory › Import › DLC and updates copies downloadable content and title
+  updates into the console's hard disk from a folder: E:\TDATA from an
+  Xbox or xemu, a game's folder from it (named by its title ID), or one
+  download's folder (the one with ContentMeta.xbx). They're signed for this
+  console on the way in, so the games accept them (#516).
+- The folder for Memory › Import › Saves from a folder is picked with the
+  dashboard's own browser, as when adding games, so a controller is enough
+  (#516).
+- L3 or R3 on the Games screen shows the games you hid, or leaves them out
+  again, without going through Search (#516).
+- Settings › System › Open the Xbox dashboard starts the console's own
+  dashboard from the hard disk, with its clock, language, video and audio
+  settings. It's greyed out until the dashboard's files are on the C drive
+  (#516).
+
+### Changes
+- Halo 2 now uses the fast disc speed unless its own settings say
+  otherwise (#517). At every boot the game formats a cache drive and copies
+  about 500 MB of maps into it from the disc, as it does on the console.
+  At the console's disc speed a mission started soon after boot waited for
+  that copy, and a boot that also rebuilt its other cache took minutes.
+
+### Fixes
+- TOCA Race Driver 3 showed a black hole in the bodywork where each car's
+  number goes (#349, #355). The game draws each number into a small picture
+  and builds it into the car's paint job as soon as the drawing is done. It
+  read that picture before the emulator had put it in memory, so the
+  panels came out empty. It now gets the finished picture. TOCA Race
+  Driver 2 and Pro Race Driver build their numbers the same way, and their
+  logs showed the same thing happening (#524, #525).
+- Splinter Cell Double Agent showed garbage or the old difficulty menu on
+  the SAVING GAME screen at the start of a mission (#518). The game copies
+  its last frame into a picture to show while it saves, and the copy read
+  memory the frame had never reached. Reads of a frame that's no longer on
+  screen now get the frame first.
+- A controller plugged in while a game was running didn't move through the
+  dashboard after the game (#514). The dashboard now picks up every
+  controller that's connected when you come back to it.
+
 ## 1.2.26 (2026-12)
 
 ### Fixes

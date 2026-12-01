@@ -231,6 +231,11 @@ static void game_options(const char *disc)
         }
         add_arg(a);
     }
+    if (!cfg_get(&c, "devtime") && nc_io_title_disc_fast(g.title_id)) {
+        /* its disc fast unless its own settings say (native/kernel/io.c) */
+        add_arg("devtime=0");
+        nc_log("xbased-app", "disc speed: fast, the game's default");
+    }
     for (int i = 0; i < ncmd; i++) {
         if (g_nargs < MAX_ARGS) {
             g_args[g_nargs++] = cmdline[i];

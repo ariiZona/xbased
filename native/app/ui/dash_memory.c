@@ -86,15 +86,35 @@ static void SDLCALL folder_cb(void *ud, const char *const *files, int filter)
     SDL_SetAtomicInt(&g_folder_picked, 1);
 }
 
+/* the dashboard's own browser, as adding games (the gamepad's): X takes the
+ * folder open (#516) */
 static void pick_folder(void)
 {
     dash_toast(T(S_IMPORT_FOLDER_PICK));
-    SDL_ShowOpenFolderDialog(folder_cb, NULL, SDL_GetKeyboardFocus(), NULL, false);
+    dash_browse_folder(T(S_SAVES_FOLDER), folder_cb, NULL);
+}
+
+/* downloads and title updates from a folder (#516): copied in as they are,
+ * no keys needed */
+static char g_content_folder[1100];
+static SDL_AtomicInt g_content_picked;  /* 1: a folder was chosen (g_content_folder, "" none) */
+
+static void SDLCALL content_cb(void *ud, const char *const *files, int filter)
+{
+    (void)ud;
+    (void)filter;
+    snprintf(g_content_folder, sizeof(g_content_folder), "%s", files && files[0] ? files[0] : "");
+    SDL_SetAtomicInt(&g_content_picked, 1);
 }
 
 static void import_from(Dash *d, int choice)
 {
     (void)d;
+    if (choice == 2) {
+        dash_toast(T(S_CONTENT_PICK));
+        dash_browse_folder(T(S_CONTENT_FOLDER), content_cb, NULL);
+        return;
+    }
     g_from_folder = choice == 1;
     if (!xi_find_toml(g_xemu_toml, sizeof(g_xemu_toml))) {
         dash_toast(T(S_IMPORT_XEMU_PICK));
@@ -113,10 +133,11 @@ static void import_ask(void)
     if (xi_running()) {
         return;
     }
-    static const char *choices[2];
+    static const char *choices[3];
     choices[0] = T(S_IMPORT_FROM_XEMU);
     choices[1] = T(S_IMPORT_FROM_FOLDER);
-    dash_choose(T(S_IMPORT_SAVES_Q), choices, 2, import_from);
+    choices[2] = T(S_IMPORT_CONTENT);
+    dash_choose(T(S_IMPORT_SAVES_Q), choices, 3, import_from);
 }
 
 /* each frame on the Memory screens: a file chosen, an import done */
@@ -134,6 +155,11 @@ static void import_poll(void)
         hdd_dir(h, sizeof(h));
         xi_start_folder(g_save_folder, g_xemu_toml, h);
     }
+    if (SDL_CompareAndSwapAtomicInt(&g_content_picked, 1, 0) && g_content_folder[0] && !xi_running()) {
+        char h[1024];
+        hdd_dir(h, sizeof(h));
+        xi_start_content(g_content_folder, h);
+    }
     XiReport r;
     if (!xi_take_report(&r)) {
         return;
@@ -141,6 +167,8 @@ static void import_poll(void)
     char msg[1024];
     if (!r.ok) {
         snprintf(msg, sizeof(msg), "%s", r.error);
+    } else if (r.content) {
+        snprintf(msg, sizeof(msg), T(S_IMPORT_CONTENT_DONE), r.titles, r.files);
     } else {
         int k = snprintf(msg, sizeof(msg), T(r.folder ? S_IMPORT_FOLDER_DONE : S_IMPORT_XEMU_DONE), r.titles, r.files,
                          r.resigned);
@@ -252,6 +280,9 @@ static bool copy_tree(const char *from, const char *to)
     char **names = SDL_GlobDirectory(from, NULL, 0, &n);
     for (int i = 0; names && i < n; i++) {
         char a[1300], b[1300];
+        if (strpbrk(names[i], "/\\")) {
+            continue;   /* (the glob lists the whole tree: this level's own, the call below the rest) */
+        }
         snprintf(a, sizeof(a), "%s/%s", from, names[i]);
         snprintf(b, sizeof(b), "%s/%s", to, names[i]);
         SDL_PathInfo pi;

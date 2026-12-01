@@ -30,6 +30,7 @@
 #endif
 
 int nc_io_title_device_mode(uint32_t title_id, const char *name); /* native/kernel/io.c: a title's disc speed */
+bool nc_io_title_disc_fast(uint32_t title_id);                     /* ... fast unless its settings say */
 int nc_dev_nv2a_title_pace_mode(uint32_t title_id, const char *name); /* native/dev/nv2a.c: its own frame rate */
 
 /* a game folder (or file) to take out of the library, once the user says so */
@@ -546,6 +547,21 @@ void scr_settings(void)
         }
         opt_bool(&l, S_PREBUILD, "prebuild", true, false);
         cache_rows(&l);
+        {
+            /* the console's own dashboard (#516): its clock, language, video
+             * and audio settings, which become the app's (console_cfg.c);
+             * greyed while the hard disk hasn't it */
+            const bool have = dash_xbox_dashboard_installed();
+            if (!have) {
+                list_next_off(LIST_OFF, S_XBOX_DASH_MISSING);
+            }
+            if (list_row(&l, T(S_XBOX_DASH), have ? NULL : T(S_NOT_INSTALLED), NULL)) {
+                dash_open_xbox_dashboard();
+            }
+            if (list_selected(&l)) {
+                dash_help(T(have ? S_XBOX_DASH_SYS_HELP : S_XBOX_DASH_MISSING), HELP_NOW);
+            }
+        }
         break;
     }
     case 3: {
@@ -864,6 +880,9 @@ void scr_game_settings(void)
              * it, and no choice (native/kernel/io.c) */
             static const char *const dv[] = {"2", "0"};
             const char *dn[] = {T(S_DISC_CONSOLE), T(S_DISC_FAST)};
+            if (nc_io_title_disc_fast(D.cur->g.title_id)) {
+                opt_next_game_default("0");     /* fast unless set here (#517) */
+            }
             opt_choice(&l, S_DISC_SPEED, "devtime", dv, dn, 2, "2");
         }
         {

@@ -14,6 +14,7 @@
 
 typedef struct In {
     bool up, down, left, right, ok, back, x, y, lb, rb, start;
+    bool ls, rs;            /* the sticks clicked (L3, R3) */
     bool lt, rt;            /* the triggers pulled (Z, C) */
     bool view;              /* the gamepad's View button (V) */
     bool find;              /* F3, Ctrl+F */
@@ -148,6 +149,8 @@ void opt_choice(List *l, enum UiStr label, const char *key, const char *const *v
  * stepped on, their help why, the setting left as it was */
 void opt_choice_avail(List *l, enum UiStr label, const char *key, const char *const *vals, const char *const *names,
                       int n, const char *def, const bool *avail, enum UiStr why);
+/* the next opt_choice, a game's: unset, it shows the game's own default v */
+void opt_next_game_default(const char *v);
 void opt_bool(List *l, enum UiStr label, const char *key, bool def, bool flag_style);
 void opt_int(List *l, enum UiStr label, const char *key, int lo, int hi, int step, int def, const char *unit);
 void opt_videoflag(List *l, enum UiStr label, unsigned bit);

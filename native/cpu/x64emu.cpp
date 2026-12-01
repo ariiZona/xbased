@@ -139,6 +139,44 @@ extern "C" bool nc_x64_access(const void *ctxp, uint64_t fault_addr, NcX64Access
     return true;
 }
 
+extern "C" bool nc_x64_fault_reads(const void *ctxp, uint64_t fault_addr)
+{
+    const CONTEXT *c = static_cast<const CONTEXT *>(ctxp);
+    static thread_local ZydisDecoder dec;
+    static thread_local bool init;
+    if (!init) {
+        ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        init = true;
+    }
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, (const void *)c->Rip, ZYDIS_MAX_INSTRUCTION_LENGTH, &in, ops))) {
+        return false;
+    }
+    for (unsigned i = 0; i < in.operand_count; i++) {
+        const ZydisDecodedOperand &o = ops[i];
+        if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type != ZYDIS_MEMOP_TYPE_MEM ||
+            o.mem.segment == ZYDIS_REGISTER_FS || o.mem.segment == ZYDIS_REGISTER_GS) {
+            continue;
+        }
+        bool ok = true;
+        uint64_t ea = reg_value(c, o.mem.base, &ok) +
+                      reg_value(c, o.mem.index, &ok) * (o.mem.scale ? o.mem.scale : 1) +
+                      (uint64_t)(o.mem.disp.has_displacement ? o.mem.disp.value : 0);
+        if (!ok) {
+            return false;
+        }
+        if (in.address_width == 32) {
+            ea = (uint32_t)ea;
+        }
+        const uint64_t bytes = o.size / 8;
+        if (bytes && fault_addr >= ea && fault_addr - ea < bytes) {
+            return (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) && !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE);
+        }
+    }
+    return false;
+}
+
 extern "C" bool nc_x64_run(void *ctxp, uint8_t data[16])
 {
     CONTEXT *c = static_cast<CONTEXT *>(ctxp);

@@ -361,12 +361,20 @@ static bool core_hook_query(void *opaque, uint32_t eip)
  * the XBE's executable, read-only sections is watched from its first translated block:
  * write-protected as the dirty tracking protects pages (every view), its
  * first store (hle/dirty.c) drops its translations. A page written over again
- * and again (data beside code) stops being watched. */
+ * and again (data beside code: CODE_HITS_MAX times within CODE_HITS_WINDOW)
+ * stops being watched; one written now and then stays watched however long
+ * a title runs. Tomb Raider: Legend loads its objects' code into the same
+ * pages at each checkpoint of the Peru bike chase (a retry too, a couple of
+ * times each): 64 times in all, 6 to 18 minutes in, and a page was given
+ * up; its next load ran the code from before, and the title jumped to 0 or
+ * 1 seconds later (#510). */
 #define CODE_GIVEN_UP 2u
 #define CODE_HITS_MAX 64u
+#define CODE_HITS_WINDOW 30000000000ull    /* ns */
 static NcKernel *g_code_k;
 static uint32_t *g_code_va;     /* per physical page: its VA | 1 while watched, CODE_GIVEN_UP */
 static uint8_t *g_code_hits;
+static uint64_t *g_code_t0;     /* ... the first of its hits within the window (ns) */
 
 static bool code_exec_va(NcKernel *k, uint32_t va)
 {
@@ -401,7 +409,8 @@ static void core_code_page(void *opaque, uint32_t va)
     if (!g_code_va) {
         g_code_va = calloc(k->vm->ram_size / NC_PAGE, sizeof(*g_code_va));
         g_code_hits = calloc(k->vm->ram_size / NC_PAGE, 1);
-        if (!g_code_va || !g_code_hits) {
+        g_code_t0 = calloc(k->vm->ram_size / NC_PAGE, sizeof(*g_code_t0));
+        if (!g_code_va || !g_code_hits || !g_code_t0) {
             return;
         }
         g_code_k = k;
@@ -437,10 +446,15 @@ void nc_core_code_written(uint32_t pa)
         nc_log("xbased-native", "cpu: code at %08x written over (pa %08x): its translations dropped (first 8 logged)",
                w & ~(NC_PAGE - 1), pa & ~(NC_PAGE - 1));
     }
+    const uint64_t now = nc_ke_now_ns();
+    if (!g_code_hits[pg] || now - g_code_t0[pg] > CODE_HITS_WINDOW) {
+        g_code_t0[pg] = now;            /* (a new window) */
+        g_code_hits[pg] = 0;
+    }
     if (++g_code_hits[pg] >= CODE_HITS_MAX) {
         g_code_va[pg] = CODE_GIVEN_UP;
-        nc_log("xbased-native", "cpu: code page %08x written over %u times: not watched any more",
-               w & ~(NC_PAGE - 1), CODE_HITS_MAX);
+        nc_log("xbased-native", "cpu: code page %08x written over %u times in %.1f s: not watched any more",
+               w & ~(NC_PAGE - 1), CODE_HITS_MAX, (double)(now - g_code_t0[pg]) / 1e9);
     }
 }
 

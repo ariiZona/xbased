@@ -1,5 +1,27 @@
 # xbased changelog
 
+## 1.2.26 (2026-12)
+
+### Fixes
+- Tony Hawk's American Wasteland froze on the first loading screen (#504).
+  The game draws each graffiti tag into a small image in its own memory,
+  frees it and draws the next tag over the same memory. The first tag's
+  picture was copied back over the new block afterwards and broke the
+  game's bookkeeping, so it crashed. The copy now keeps what the game wrote
+  there after the tag was drawn.
+- SSX on Tour stayed on its black loading screen at startup (#505). The
+  game takes nearly all of the memory for itself and leaves a little for
+  the rest, as it does on the console. The emulator spent a few pages of
+  that little on every thread for its own needs, so the game's last
+  loading thread found no room to start and the game waited for it
+  forever. Those pages now give way when memory runs out.
+- Tomb Raider: Legend froze or crashed at random during the bike chase in
+  Peru (#510). The game loads its enemies' and vehicles' code into the same
+  spots again at every checkpoint and retry. After 64 of those loads the
+  emulator stopped looking for new code there and kept running the old
+  code, and the game crashed a few seconds later. It now keeps looking for
+  as long as the game rewrites those spots only now and then.
+
 ## 1.2.25 (2026-11)
 
 ### New

@@ -242,6 +242,7 @@ void nc_vm_reprotect(NcVm *vm, uint32_t va, uint32_t len)
 void (*nc_vm_write_hook)(uint32_t va, uint32_t len);
 void (*nc_vm_read_hook)(uint32_t va, uint32_t len);
 void (*nc_vm_free_hook)(uint32_t pa, uint32_t len);
+uint32_t (*nc_vm_short_hook)(NcVm *vm, uint32_t want);
 NcVmDma nc_vm_dma;
 
 /* Pages [page, page + n)'s guest views (the contiguous and GPU windows, the
@@ -858,6 +859,9 @@ uint32_t nc_vm_alloc_phys(NcVm *vm, uint32_t len, uint32_t lo, uint32_t hi)
     const uint32_t first = lo / NC_PAGE, last = (hi < vm->ram_size ? hi : vm->ram_size) / NC_PAGE;
     uint32_t run;
     uint32_t p = smallest_run(vm, first, last, pages, &run);
+    if (p == UINT32_MAX && !free_pages(vm) && nc_vm_short_hook && nc_vm_short_hook(vm, pages * NC_PAGE)) {
+        p = smallest_run(vm, first, last, pages, &run);
+    }
     if (p == UINT32_MAX) {
         return UINT32_MAX;
     }
@@ -1173,6 +1177,12 @@ bool nc_vm_alloc_at(NcVm *vm, uint32_t va, uint32_t len, uint32_t *pa_out)
                 memset(vm->page_used + p, 1, q - p);
                 pa = p * NC_PAGE;
             }
+        }
+        /* none free at all: the pages only the emulation spends given back
+         * (nc_vm_short_hook), and the search again */
+        if (pa == UINT32_MAX && !pa_out && !free_pages(vm) && nc_vm_short_hook &&
+            nc_vm_short_hook(vm, len - done)) {
+            continue;
         }
         if (pa == UINT32_MAX) {
             nc_log("xbased-native", "vm: out of physical memory for %u KiB at %08x (%u KiB free)", len >> 10, va,

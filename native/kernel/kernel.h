@@ -415,6 +415,8 @@ NcThread *nc_ps_kernel_thread(NcKernel *k, uint32_t stack_size, int priority);
 /* After a state's load: a page over the stacks of threads from a state saved
  * before the FX save area (their frames sit nearer the top). */
 void nc_ps_old_stacks(NcKernel *k);
+/* RAM ran out: the pages over the stacks' tops given back (at least want bytes); what was freed */
+uint32_t nc_ps_over_give_back(NcKernel *k, uint32_t want);
 
 /* Where a thread's frames begin: under its FX save area and TLS (its stack's
  * top in a state saved before the save area). */

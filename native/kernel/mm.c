@@ -1360,8 +1360,19 @@ static uint64_t MmQueryStatistics(NcKernel *k, NcFrame *f, const uint32_t *a)
     return NC_STATUS_SUCCESS;
 }
 
+/* No page of RAM is free (vm.c nc_vm_short_hook): the pages mapped over the
+ * threads' stack tops go back (kernel/ps.c nc_ps_over_give_back). */
+static NcKernel *g_short_k;
+static uint32_t ram_short(NcVm *vm, uint32_t want)
+{
+    (void)vm;
+    return g_short_k ? nc_ps_over_give_back(g_short_k, want) : 0;
+}
+
 void nc_mm_register(NcKernel *k)
 {
+    g_short_k = k;
+    nc_vm_short_hook = ram_short;
     nc_kernel_impl(k, "NtAllocateVirtualMemory", NtAllocateVirtualMemory);
     nc_kernel_impl(k, "NtFreeVirtualMemory", NtFreeVirtualMemory);
     nc_kernel_impl(k, "NtQueryVirtualMemory", NtQueryVirtualMemory);

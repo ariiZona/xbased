@@ -135,6 +135,10 @@ extern void (*nc_vm_read_hook)(uint32_t va, uint32_t len);
 /* Physical [pa, pa + len) freed (nc_vm_free_phys): what the HLE keeps over it
  * goes (its images' guards). */
 extern void (*nc_vm_free_hook)(uint32_t pa, uint32_t len);
+/* No page of RAM is free: pages the console doesn't spend (the ones over
+ * the threads' stack tops, kernel/ps.c) go back, at least want bytes if
+ * there are; what was freed (0: none). */
+extern uint32_t (*nc_vm_short_hook)(NcVm *vm, uint32_t want);
 static inline void nc_vm_will_read(uint32_t va, uint32_t len)
 {
     if (nc_vm_read_hook && len) {

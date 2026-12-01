@@ -80,6 +80,9 @@ static unsigned stack_over_map(NcVm *vm, uint32_t top)
 {
     unsigned n = 0;
     for (uint32_t p = top; p < top + STACK_OVER; p += NC_PAGE) {
+        if (!nc_vm_free_bytes(vm)) {
+            break;                      /* (none of what others have: nc_ps_over_give_back) */
+        }
         if (nc_vm_phys(vm, p) == UINT32_MAX && nc_vm_alloc_at(vm, p, NC_PAGE, NULL)) {
             memset(nc_vm_host(vm, p), 0, NC_PAGE);
             n++;
@@ -279,6 +282,40 @@ void nc_ps_old_stacks(NcKernel *k)
     if (n) {
         nc_log("xbased-native", "ps: %u threads from an older state: the pages over their stacks", n);
     }
+}
+
+/* RAM ran out (vm.c nc_vm_short_hook): the pages over the stacks' tops
+ * (thread_create) go back, the running thread's last, at least want bytes
+ * if there are; the console spends no RAM there. SSX on Tour sizes its heap
+ * by failures and leaves 1408 KiB for the rest, as the console does; with
+ * 16 KiB over each of its ten threads' stacks, the stack of its last loader
+ * thread (the .big archives' reader) found no page, and the loading screen
+ * stayed up with every thread waiting for it (#505). */
+uint32_t nc_ps_over_give_back(NcKernel *k, uint32_t want)
+{
+    uint32_t freed = 0;
+    for (unsigned pass = 0; pass < 2 && freed < want; pass++) {
+        for (unsigned i = 0; i < NC_MAX_THREADS && freed < want; i++) {
+            const NcThread *t = &k->threads[i];
+            if (t->state == NC_T_FREE || t->stack_base >= NC_GPU_WINDOW || (t == k->current) != (pass == 1)) {
+                continue;
+            }
+            for (uint32_t p = t->stack_base; p < t->stack_base + STACK_OVER; p += NC_PAGE) {
+                const uint32_t pa = nc_vm_phys(k->vm, p);
+                if (pa != UINT32_MAX) {
+                    nc_vm_unmap(k->vm, p, NC_PAGE);
+                    nc_vm_free_phys(k->vm, pa & ~(NC_PAGE - 1), NC_PAGE);
+                    freed += NC_PAGE;
+                }
+            }
+        }
+    }
+    static unsigned s_logged;
+    if (freed && s_logged++ < 8) {
+        nc_log("xbased-native", "ps: no page of RAM free: the %u KiB over the threads' stacks given back (first 8 "
+               "logged)", freed >> 10);
+    }
+    return freed;
 }
 
 /* KPCR fields that follow the running thread. */

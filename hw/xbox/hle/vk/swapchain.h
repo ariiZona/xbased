@@ -13,7 +13,7 @@ typedef struct HleWindow HleWindow;
 
 /* A frame smaller than its place in the window: scaled up bilinearly, or by
  * AMD FidelityFX Super Resolution 1 (a larger one is always averaged down). */
-enum { HLE_UPSCALE_BILINEAR, HLE_UPSCALE_FSR, HLE_UPSCALE_NEAREST };
+enum { HLE_UPSCALE_BILINEAR, HLE_UPSCALE_FSR, HLE_UPSCALE_NEAREST, HLE_UPSCALE_INTEGER };
 
 /* This refresh would put up what win already shows (the same front frame,
  * gamma ramp, window and swapchain, and key: the caller's placement and
@@ -93,6 +93,9 @@ uint32_t hle_present_remote_mouse(void *out, uint32_t n, int64_t *at);
 /* The picture's pass cut to its middle cx by cy (clip space half sizes, 1:
  * the whole window): the frame grown past its place shows no more of it. */
 void hle_present_set_clip(float cx, float cy);
+/* ... and how much overscan and the crop grow it, each axis (integer scaling
+ * sizes the part in sight) */
+void hle_present_set_growth(float kx, float ky);
 
 /* The overlay: the front end's interface composited over the picture by the
  * presenter itself (the in-game menu, the transitions, notices), so the

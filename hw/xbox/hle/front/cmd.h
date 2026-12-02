@@ -313,6 +313,9 @@ typedef struct HleCmdDraw {
     uint32_t consts_off;        /* program draws: arena, 192 vec4 constants */
     float zscale;               /* 1 / depth-buffer maximum (programs, W-buffering);
                                    2^-n for the integer formats (HLE_ZNORM_GLSL) */
+    float zconst;               /* programs: every vertex's depth (0..1), a viewport of
+                                   MinZ = MaxZ (vsh.h zvp), the draw's depth range; < 0
+                                   none */
     uint32_t nbind;             /* > 0: the layout below replaces fvf/vb_off/stride */
     uint32_t bind_off[HLE_DRAW_MAX_BIND];       /* arena */
     uint32_t bind_stride[HLE_DRAW_MAX_BIND];

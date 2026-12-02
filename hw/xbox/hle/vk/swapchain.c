@@ -966,6 +966,13 @@ static float g_osd; /* the frame rate shown, 0 none */
 static bool g_osd_ff; /* fast forward's sign shown */
 
 static float g_clip_x = 1.0f, g_clip_y = 1.0f;
+static float g_grow_x = 1.0f, g_grow_y = 1.0f;
+
+void hle_present_set_growth(float kx, float ky)
+{
+    g_grow_x = kx > 0.0f ? kx : 1.0f;
+    g_grow_y = ky > 0.0f ? ky : 1.0f;
+}
 
 void hle_present_set_clip(float cx, float cy)
 {
@@ -3153,6 +3160,43 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         fw = dw;
         fh = dh;
     }
+    /* Integer scaling (#541): the frame at whole multiples of its pixels,
+     * the largest whose part in sight fits the frame's place (one at least),
+     * its width the multiple nearest to its shape's, on whole pixels of the
+     * window's image, sampled as nearest neighbours: every pixel of it the
+     * same size on the screen. The frame as rendered while it fits once,
+     * else the console's pixels (the frame averaged down into them). Grown
+     * by overscan or the crop, the clip is the multiple's part in sight. */
+    float rect[4] = { -sx, -sy, sx, sy };
+    const uint32_t cw = g_ps.f.w / (uint32_t)MAX(scale, 1), ch = g_ps.f.h / (uint32_t)MAX(scale, 1);
+    if (g_ps.have && upscale == HLE_UPSCALE_INTEGER && cw && ch && iw && ih && sx > 0.0f && sy > 0.0f) {
+        const float kx = g_grow_x, ky = g_grow_y;
+        const float bw = sx / kx * (float)iw, bh = sy / ky * (float)ih;     /* the place's pixels */
+        const float a = (sx * (float)iw) / (sy * (float)ih);              /* the whole frame's shape */
+        float uw = (float)fw, uh = (float)fh;
+        if (sl || uh / ky > bh + 0.5f || uw / kx > bw + 0.5f) {
+            uw = (float)cw;
+            uh = (float)ch;
+        }
+        const float k = fmaxf(floorf(bh * ky / uh + 0.0001f), 1.0f);
+        const float nh = k * uh;
+        float kw = fmaxf(roundf(nh * a / uw), 1.0f);
+        kw = fmaxf(fminf(kw, floorf(bw * kx / uw + 0.0001f)), 1.0f);
+        const float nw = kw * uw;
+        const float x0 = floorf(((float)iw - nw) * 0.5f), y0 = floorf(((float)ih - nh) * 0.5f);
+        rect[0] = 2.0f * x0 / (float)iw - 1.0f;
+        rect[2] = rect[0] + 2.0f * nw / (float)iw;
+        rect[1] = 2.0f * y0 / (float)ih - 1.0f;
+        rect[3] = rect[1] + 2.0f * nh / (float)ih;
+        sx = nw / (float)iw;
+        sy = nh / (float)ih;
+        if (kx > 1.0f) {
+            g_clip_x = fminf(sx / kx, 1.0f);
+        }
+        if (ky > 1.0f) {
+            g_clip_y = fminf(sy / ky, 1.0f);
+        }
+    }
     /* the frame's pixels per window pixel: over 1 (either axis) averaged
      * down, under 1 scaled up as chosen; FSR's EASU into its image first
      * (a new frame, or a new size), its RCAS on the way into the window */
@@ -3174,7 +3218,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     }
     /* the picture's pass: p over the frame's place, from `from` */
     unsigned p = P_BILINEAR;
-    float pc[8] = { -sx, -sy, sx, sy, 0.0f, 0.0f, 0.0f, 0.0f };
+    float pc[8] = { rect[0], rect[1], rect[2], rect[3], 0.0f, 0.0f, 0.0f, 0.0f };
     VkImageView from = src;
     if (area) {
         p = P_AREA;
@@ -3241,7 +3285,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     rendering_op(cb, g_ps.view[g_ps.idx], iw, ih, tube_drawn ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR);
     if (g_ps.have && !cover) {
         if (!tube_drawn) {
-            g_smp_near = p == P_BILINEAR && upscale == HLE_UPSCALE_NEAREST;
+            g_smp_near = p == P_BILINEAR && (upscale == HLE_UPSCALE_NEAREST || upscale == HLE_UPSCALE_INTEGER);
             quad_clipped(cb, f, SET_WINDOW, g_ps.pipe[p], from, pc, iw, ih);
             g_smp_near = false;
         }

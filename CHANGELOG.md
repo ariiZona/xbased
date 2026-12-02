@@ -1,5 +1,55 @@
 # xbased changelog
 
+## 1.2.29 (2026-12)
+
+### New
+- Settings › Video › Upscaling has Integer scaling (#541). The picture is
+  shown at whole multiples of its pixels, the largest that fits the window,
+  every pixel the same size on the screen and black around it. Its width is
+  the multiple nearest to the picture's shape, so a widescreen picture comes
+  out close to 16:9 rather than exactly. The rendered frame is used pixel
+  for pixel while it fits once, and past that the console's pixels are, the
+  frame averaged down into them. Overscan and the crop cut it as they do the
+  other modes.
+- The Xbox Magic Patches collection comes with xbased (#534): 658 patches
+  for 416 games, widescreen, 720p, 480i, 60 fps and more, gathered and
+  converted by Jay from their authors' work. Each one sits in its game's
+  Mods & patches under its file name (its kind, region and author), off
+  until turned on, and is offered only on the executables it fits. Most of
+  them were never tested on every release, so one that misbehaves is best
+  turned off again.
+
+### Fixes
+- Advent Rising's cutscene pause menu showed the option names over the
+  movie, without its green bar or the button icons beside them (#536). The
+  game writes each name into the frame with the CPU in between the passes
+  that draw the bar and the icons, and the names went in from memory that
+  held none of what the GPU had drawn, over the bar and the icons. A frame
+  the CPU writes that way now gets its picture in memory at the end of each
+  pass, as the console's GPU draws straight into memory, and the menu shows
+  the bar, the icons and the names. The subtitles in its cutscenes no longer
+  sit on a dark strip of an older frame either.
+- Top Spin fell to its error screen ("the disc cannot be read") or froze a
+  few games into a set (#486). It draws into a target as wide as the screen
+  but 240 rows tall, with its heap right after it in memory, and each time
+  that target went back to memory a whole screen of 480 rows went with it,
+  over the heap, until something there broke. Only the rows the GPU draws
+  go back now, counted again when the game frees that memory and draws
+  there anew, and the matches play on.
+- Shenmue II's sky showed bare panels, vertical streaks and a mesh pattern,
+  from the opening credits on (#438, #57). The game draws its sky in three
+  layers all at one depth, the far plane's, the first writing it and the
+  next two drawn where theirs is no farther. That depth went through the
+  clip space and came back a last bit apart from triangle to triangle, and
+  the later layers lost whole triangles to the first. A draw whose every
+  vertex has one depth now gets exactly that depth, and the sky is whole.
+- Midnight Club 3 DUB Edition Remix dropped to the dashboard's disc error as
+  a tournament started, right after asking for a loading screen the copy
+  didn't have (#538). Those names are 43 characters long, one more than the
+  Xbox hard disk allows, and a copy made through a tool that keeps to that
+  limit has them cut. A name past 42 characters is now also found as such a
+  tool cuts it, its first 42 or its stem shortened to keep the extension.
+
 ## 1.2.28 (2026-12)
 
 ### Fixes

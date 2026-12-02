@@ -40,7 +40,7 @@ void nc_present_set_show_fps(bool on);
 bool nc_present_show_fps(void);
 /* A frame smaller than its place in the window: scaled up bilinearly, or by
  * AMD FidelityFX Super Resolution 1 (a larger one is always averaged down). */
-enum { NC_UPSCALE_BILINEAR, NC_UPSCALE_FSR, NC_UPSCALE_NEAREST };    /* swapchain.h HLE_UPSCALE_*'s */
+enum { NC_UPSCALE_BILINEAR, NC_UPSCALE_FSR, NC_UPSCALE_NEAREST, NC_UPSCALE_INTEGER };    /* swapchain.h HLE_UPSCALE_*'s */
 void nc_present_set_upscale(int mode);
 /* An "upscale=" value: "fsr", and "sgsr" (an older setting FSR replaced) as
  * FSR; anything else bilinear. */

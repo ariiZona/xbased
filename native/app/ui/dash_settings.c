@@ -201,12 +201,12 @@ static void rows_video(List *l)
     static const char *anv[] = {"0", "2", "4", "8", "16"};
     const char *ann[] = {T(S_OFF), "2x", "4x", "8x", "16x"};
     opt_choice(l, S_ANISO, "aniso", anv, ann, 5, "0");
-    static const char *uv[] = {"bilinear", "fsr", "nearest"};
-    const char *un[] = {T(S_BILINEAR), "AMD FSR 1", T(S_NEAREST)};
+    static const char *uv[] = {"bilinear", "fsr", "nearest", "integer"};
+    const char *un[] = {T(S_BILINEAR), "AMD FSR 1", T(S_NEAREST), T(S_INTEGER)};
     if (tube) {
         list_next_off(LIST_OFF, S_H_BY_TUBE);
     }
-    opt_choice(l, S_UPSCALE, "upscale", uv, un, 3, "bilinear");
+    opt_choice(l, S_UPSCALE, "upscale", uv, un, 4, "bilinear");
     /* the frame at the render scale averaged to the console's resolution
      * (times 2 or 4) before it's scaled to the screen (#427) */
     static const char *dsv[] = {"0", "1", "2", "4"};

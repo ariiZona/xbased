@@ -54,6 +54,7 @@ int nc_upscale_from_name(const char *v)
 {
     return v && (!strcmp(v, "fsr") || !strcmp(v, "sgsr")) ? NC_UPSCALE_FSR
            : v && !strcmp(v, "nearest")                     ? NC_UPSCALE_NEAREST
+           : v && !strcmp(v, "integer")                     ? NC_UPSCALE_INTEGER
                                                             : NC_UPSCALE_BILINEAR;
 }
 
@@ -61,7 +62,8 @@ bool nc_present_init(void)
 {
     hle_disp_gamma_by_consumer(true); /* before the core starts: frames come without it */
     nc_log("xbased-app", "present: Vulkan; FXAA %s, upscaling %s", g_fxaa ? "on" : "off",
-           g_upscale == NC_UPSCALE_FSR ? "FSR" : g_upscale == NC_UPSCALE_NEAREST ? "nearest" : "bilinear");
+           g_upscale == NC_UPSCALE_FSR ? "FSR" : g_upscale == NC_UPSCALE_NEAREST ? "nearest" :
+           g_upscale == NC_UPSCALE_INTEGER ? "integer" : "bilinear");
     return true;
 }
 
@@ -173,6 +175,7 @@ static void debug_poll(void)
     hle_prop_get("debug.xbased.present", v);
     g_dbg.fxaa = strstr(v, "nofxaa") ? 0 : strstr(v, "fxaa") ? 1 : -1;
     g_dbg.upscale = strstr(v, "fsr")        ? NC_UPSCALE_FSR
+                    : strstr(v, "integer")  ? NC_UPSCALE_INTEGER
                     : strstr(v, "nearest")  ? NC_UPSCALE_NEAREST
                     : strstr(v, "bilinear") ? NC_UPSCALE_BILINEAR
                                             : -1;
@@ -344,6 +347,7 @@ bool nc_present_frame(HleWindow *win)
         float kx, ky;
         growth(&kx, &ky);
         hle_present_set_clip(kx > 1.0f ? sx / kx : 1.0f, ky > 1.0f ? sy / ky : 1.0f);
+        hle_present_set_growth(kx, ky);
         __atomic_store_n(&g_shown, true, __ATOMIC_RELAXED);
     }
     hle_present_set_osd(g_show_fps ? (g_fps > 0 ? g_fps : 0.01f) : 0);

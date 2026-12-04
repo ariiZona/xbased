@@ -47,11 +47,7 @@ File explorer, then LocalAppData, xbased's folder and LocalState.
 
 ## Playing
 
-- The controller works as in the Windows version. View and Menu together
-  open the game's menu.
-- The first time a game draws something new, xbased builds its shaders.
-  The console's driver doesn't keep them between sessions, so a game can
-  stutter for a moment the first time you reach a new area in each session.
+- View and Menu together open the game's menu.
 - To quit, use the game's menu, or press the Xbox button and close the app.
 
 ## Problems

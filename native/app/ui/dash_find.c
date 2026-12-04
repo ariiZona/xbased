@@ -428,6 +428,124 @@ bool dash_osk(float x, float y, float ks, const In *in, char *buf, size_t cap)
     return pressed == 42;
 }
 
+#ifdef XBASED_UWP
+/* the text fields' keyboard (dash_int.h): lower case, Shift for upper, an
+ * address's dot and colon; the bottom row Shift, Space, Delete and Done */
+static const char *const k_low[4] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.:"};
+static const char *const k_up[4] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL&", "ZXCVBNM_,/"};
+static const int k_tw_at[4] = {0, 2, 6, 8}, k_tw_n[4] = {2, 4, 2, 2};
+static struct {
+    int kx, ky;
+    bool shift;
+} K;
+
+static int tw_of(int kx)
+{
+    return kx >= 8 ? 3 : kx >= 6 ? 2 : kx >= 2 ? 1 : 0;
+}
+
+void dash_text_take(In *in)
+{
+    *in = D.in;
+    const In keep = D.in;
+    memset(&D.in, 0, sizeof(D.in));
+    D.in.mx = D.in.my = -1;
+    D.in.pad = keep.pad;
+    D.in.any = keep.any;
+    D.in.text = keep.text;      /* a keyboard's typing: the field's own */
+    D.in.key = keep.key == SDLK_RETURN || keep.key == SDLK_KP_ENTER ? 0 : keep.key;
+    D.in.mod = keep.mod;
+}
+
+bool dash_text_panel(const In *in, const char *label, char *buf, size_t cap)
+{
+    const float W = ui_w(), H = ui_h(), ks = 46, gap = 6;
+    const float kw = 10 * (ks + gap) - gap, pw = kw + 60, ph = 24 + 30 + 14 + 52 + 22 + 5 * (ks + gap) - gap + 30;
+    const float px = (W - pw) / 2, py = (H - ph) / 2 - 10;
+    if (in->left) {
+        K.kx = K.ky == 4 ? k_tw_at[(tw_of(K.kx) + 3) % 4] : (K.kx + 9) % 10;
+    }
+    if (in->right) {
+        K.kx = K.ky == 4 ? k_tw_at[(tw_of(K.kx) + 1) % 4] : (K.kx + 1) % 10;
+    }
+    if (in->up) {
+        K.ky = (K.ky + 4) % 5;
+    }
+    if (in->down) {
+        K.ky = (K.ky + 1) % 5;
+    }
+    ui_rect(0, 0, W, H, ui_alpha(UI_BLACK, 0.55f));
+    ui_round(px, py, pw, ph, 14, (UiColor){0x08, 0x16, 0x05, 0xFF});   /* opaque: no row shows through */
+    ui_round_outline(px, py, pw, ph, 14, 1.5f, ui_alpha(UI_GREEN, 0.6f));
+    ui_text_fit(px + 30, py + 24, label, 22, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_LEFT, kw);
+    const float bx = px + 30, by = py + 24 + 30 + 14, bh = 52;
+    ui_round(bx, by, kw, bh, 8, (UiColor){0x04, 0x0C, 0x02, 0xFF});
+    ui_round_outline(bx, by, kw, bh, 8, 1.5f, UI_GREEN_DIM);
+    char shown[300];
+    snprintf(shown, sizeof(shown), "%s%s", buf, (int)(ui_time() * 2) % 2 ? "_" : "");
+    ui_text_fit(bx + 14, by + 12, shown, 24, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_LEFT, kw - 28);
+    const char *const *rows = K.shift ? k_up : k_low;
+    const float ky0 = by + bh + 22;
+    for (int r = 0; r < 5; r++) {
+        const int nk = r < 4 ? 10 : 4;
+        for (int c = 0; c < nk; c++) {
+            const int col = r < 4 ? c : k_tw_at[c], wn = r < 4 ? 1 : k_tw_n[c];
+            const float kx = bx + col * (ks + gap), ky = ky0 + r * (ks + gap), kwid = wn * ks + (wn - 1) * gap;
+            const bool sel = K.ky == r && (r < 4 ? K.kx == c : tw_of(K.kx) == c);
+            const bool lit = r == 4 && c == 0 && K.shift;
+            ui_round(kx, ky, kwid, ks, 8, sel ? ui_alpha(UI_GREEN, 0.9f) : lit ? (UiColor){0x24, 0x56, 0x10, 0xF0}
+                                                                          : (UiColor){0x12, 0x2C, 0x0A, 0xF0});
+            ui_round_outline(kx, ky, kwid, ks, 8, sel ? 2 : 1, sel ? UI_GREEN_HI : UI_GREEN_DIM);
+            char kl[64];
+            if (r < 4) {
+                snprintf(kl, sizeof(kl), "%c", rows[r][c]);
+            } else {
+                snprintf(kl, sizeof(kl), "%s", c == 0 ? "Aa" : T(c == 1 ? S_KB_SPACE : c == 2 ? S_DELETE : S_KB_DONE));
+            }
+            ui_text_fit(kx + kwid / 2, ky + ks * 0.22f, kl, ks * 0.46f, UI_FONT_BOLD, sel ? UI_BLACK : UI_WHITE,
+                        UI_ALIGN_CENTER, kwid - 8);
+        }
+    }
+    /* A presses the selected key; X deletes, Y a space, LB Shift; B, Enter or Done ends it */
+    if (in->ok && in->key != SDLK_RETURN && in->key != SDLK_KP_ENTER) {
+        if (K.ky < 4) {
+            const char s[2] = {rows[K.ky][K.kx], 0};
+            dash_text_type(buf, cap, s);
+        } else {
+            switch (tw_of(K.kx)) {
+            case 0: K.shift = !K.shift; break;
+            case 1: dash_text_type(buf, cap, " "); break;
+            case 2: dash_text_rub_out(buf); break;
+            default: K.shift = false; return true;     /* each field opens in lower case */
+            }
+        }
+    }
+    if (in->x) {
+        dash_text_rub_out(buf);
+    }
+    if (in->y) {
+        dash_text_type(buf, cap, " ");
+    }
+    if (in->lb) {
+        K.shift = !K.shift;
+    }
+    if (in->back || in->key == SDLK_RETURN || in->key == SDLK_KP_ENTER) {
+        K.shift = false;
+        return true;
+    }
+    return false;
+}
+
+void dash_text_hints(const In *in)
+{
+    if (in->pad) {
+        draw_hints(T(S_KB_TYPE), T(S_KB_DONE), T(S_DELETE), T(S_KB_SPACE));
+    } else {
+        draw_hints(T(S_KB_DONE), NULL, T(S_DELETE), NULL);  /* Enter, Del: the letters are typed */
+    }
+}
+#endif
+
 void dash_find_open(bool typing)
 {
     D.sel[SCR_FIND] = D.scroll[SCR_FIND] = 0;

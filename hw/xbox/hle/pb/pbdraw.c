@@ -5482,11 +5482,22 @@ static bool recopied(uint32_t from, uint32_t len)
     return t[i].again;
 }
 
+#ifdef XBASED_DOZEN
+/* The bytes of an attribute's component as the back end fetches it, which
+ * its address must be a multiple of (vk/draw.c vat_format: CMP as 16-bit
+ * halves); 4 for any with HLE_QUIRK_VB_ALIGN4. */
+static uint32_t attr_comp(uint32_t fmt)
+{
+    if (hle_quirk(HLE_QUIRK_VB_ALIGN4)) {
+        return 4;
+    }
+#else
 /* The bytes of an attribute's component as the back end fetches it, which
  * its address must be a multiple of (vk/draw.c vat_format: CMP as 16-bit
  * halves). */
 static uint32_t attr_comp(uint32_t fmt)
 {
+#endif
     switch (fmt & 0xF) {
     case 0: case 4: return 1;               /* UB_D3D, UB_OGL */
     case 1: case 5: case 6: return 2;       /* S1, S32K, CMP */
@@ -5494,7 +5505,7 @@ static uint32_t attr_comp(uint32_t fmt)
     }
 }
 
-/* HLE_QUIRK_VB_ALIGN: an attribute of binding b (its vertex 0 at base)
+/* HLE_QUIRK_VB_ALIGN(4): an attribute of binding b (its vertex 0 at base)
  * whose address its components don't divide, at some vertex. */
 static bool vb_misaligned(const HleCmdDraw *d, unsigned b, uint32_t base)
 {
@@ -5508,7 +5519,7 @@ static bool vb_misaligned(const HleCmdDraw *d, unsigned b, uint32_t base)
     return false;
 }
 
-/* HLE_QUIRK_VB_ALIGN: binding b's n vertices (src, len bytes from from)
+/* HLE_QUIRK_VB_ALIGN(4): binding b's n vertices (src, len bytes from from)
  * copied to the arena with each attribute at an offset its components
  * divide, in the order they had, and a stride 4 divides; the draw's
  * attributes and binding say where. False: no room. */
@@ -5627,7 +5638,11 @@ static void draw_arrays(void)
         vb_land(from, len);                 /* a target's newer image there lands first */
         coh_pend_wait(from, len);           /* a copy queued into it lands first */
         const uint8_t *src = hle_pa_ptr(from, len);
+#ifdef XBASED_DOZEN
+        if (src && hle_quirk(HLE_QUIRK_VB_ALIGN | HLE_QUIRK_VB_ALIGN4) && vb_misaligned(&d, b, base[b])) {
+#else
         if (src && hle_quirk(HLE_QUIRK_VB_ALIGN) && vb_misaligned(&d, b, base[b])) {
+#endif
             if (!vb_realign(&d, b, src, from, len, st ? hi - lo + 1 : 1)) {
                 skip(SK_DRAW_ARRAYS_ARENA);
                 return;
@@ -5650,6 +5665,15 @@ static void draw_arrays(void)
         vbrace(from, len, st, pos ? (int)(d.attr[0] >> 16) : -1, dst);
     }
     uint32_t pt = g_pd.prim;
+#ifdef XBASED_DOZEN
+    /* One run of vertices in order, of a primitive Vulkan draws as it is
+     * (quads, line loops and fans as lists are converted): a draw without
+     * indices. The back end joins such strips into one draw (vk/batch.c):
+     * Blinx draws its snowy town as ~17k short strips a frame, which as
+     * indexed draws went to the GPU one by one at ~1.7 us each, and the
+     * frame took the GPU 30 ms at 2x (26 fps). */
+    if (!joined && hi - lo + 1 == n && !hle_draw_prim_converted(pt)) {
+#else
     /* One run of vertices in order, of a primitive Vulkan draws as it is
      * (quads and line loops are converted): a draw without indices. The
      * back end joins such strips into one draw (vk/batch.c): Blinx draws its
@@ -5658,6 +5682,7 @@ static void draw_arrays(void)
      * at 2x (26 fps). */
     if (!joined && hi - lo + 1 == n && pt != NV2A_PRIM_QUADS && pt != NV2A_PRIM_LINE_LOOP &&
         pt != HLE_PT_QUADLIST_EDGES && pt != HLE_PT_QUADSTRIP_EDGES) {
+#endif
         bool seq = true;
         for (uint32_t i = 0; i < n && seq; i++) {
             seq = g_pd.idx[i] == lo + i;
@@ -5671,7 +5696,7 @@ static void draw_arrays(void)
             return;
         }
     }
-    /* indices, rebased (and quads and line loops converted) */
+    /* indices, rebased (and quads, line loops and fans as lists converted) */
     uint32_t cnt = hle_draw_prim_count(pt, n);
     uint8_t *ib;
     uint32_t ib_off = cnt ? arena_idx(2 * cnt + 4, &ib) : HLE_ARENA_FULL;
@@ -5679,8 +5704,12 @@ static void draw_arrays(void)
         skip(SK_DRAW_ARRAYS_ARENA2);
         return;
     }
+#ifdef XBASED_DOZEN
+    if (hle_draw_prim_converted(pt)) {
+#else
     if (pt == NV2A_PRIM_QUADS || pt == NV2A_PRIM_LINE_LOOP || pt == HLE_PT_QUADLIST_EDGES ||
         pt == HLE_PT_QUADSTRIP_EDGES) {
+#endif
         for (uint32_t i = 0; i < n; i++) {
             g_pd.idx16[i] = (uint16_t)(g_pd.idx[i] - lo);
         }

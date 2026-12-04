@@ -41,5 +41,10 @@ void dash_set_pump_hook(void (*pump)(void));
 void dash_ingame_notice(const char *msg);
 int dash_ingame(SDL_Window *win, const char *key, const char *title, const char *frame_bmp, int *slot,
                 void (*live)(const struct Config *global, const struct Config *game));
+#ifdef XBASED_UWP
+/* The settings saved behind (the Xbox writes them on a thread) all written:
+ * before the app ends or starts again */
+void dash_save_wait(void);
+#endif
 
 #endif

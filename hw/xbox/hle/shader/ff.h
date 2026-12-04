@@ -173,6 +173,9 @@ typedef struct HleFfPush {
                                          texture is a surface rendered at the
                                          resolution scale (not a small target,
                                          at 1x: vk/draw.c stage_slot); bits
+                                         12, 13: HLE_TEXEL_EDGE_FLAG,
+                                         HLE_FLAT2D_FLAG; 14, 15:
+                                         HLE_AA_X2_FLAG, HLE_AA_Y2_FLAG; bits
                                          16-23: the target's scale (point
                                          sizes), 24-31: the resolution scale
                                          (those surfaces' texels) */
@@ -194,6 +197,15 @@ typedef struct HleFfPush {
                                          (Halo 2's water distorts its reflection
                                          a quarter as much as the rest) */
 } HleFfPush;
+
+#ifdef XBASED_DOZEN
+/* The NV2A antialiases on x (bit 14) or y (bit 15): its scale on that axis is
+ * 2, else 1 (its modes are 1 x 1, 2 x 1 and 2 x 2). The point quads' size in
+ * NDC (vk/draw.c point_quads) is the target's width or height in console
+ * pixels over it. */
+#define HLE_AA_X2_FLAG 16384u
+#define HLE_AA_Y2_FLAG 32768u
+#endif
 
 #define HLE_PUSH_MEMBERS_GLSL \
     "  mat4 mvp;\n  vec2 vp;\n  uvec2 bump3;\n  uvec4 tex;\n  uint tfactor;\n" \

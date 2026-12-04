@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>The original Xbox, on your PC.</b><br>
-  xbased is an original Xbox emulator for Windows and Linux.<br>
+  xbased is an original Xbox emulator for Windows, Linux and Xbox Series X|S.<br>
   It's free and open source, and it comes with a dashboard that looks like a console.
 </p>
 
@@ -14,10 +14,16 @@
 </p>
 
 <p align="center">
+  <b>New</b> · xbased now runs on the Xbox Series X and Series S in Developer Mode
+  (<a href="https://github.com/crazyriddler/xbased/issues/570">announcement</a>, <a href="docs/XBOX.md">install guide</a>).
+</p>
+
+<p align="center">
   <a href="https://xbased-emu.com"><img src="https://img.shields.io/badge/website-xbased--emu.com-6fd12a?style=for-the-badge&labelColor=0b1a06" alt="Website"></a>
   <a href="https://github.com/crazyriddler/xbased/releases/latest"><img src="https://img.shields.io/github/v/release/crazyriddler/xbased?style=for-the-badge&color=6fd12a&labelColor=0b1a06&label=download" alt="Download"></a>
   <img src="https://img.shields.io/badge/Windows-x64-6fd12a?style=for-the-badge&labelColor=0b1a06&logo=windows&logoColor=white" alt="Windows x64">
   <img src="https://img.shields.io/badge/Linux-AppImage-6fd12a?style=for-the-badge&labelColor=0b1a06&logo=linux&logoColor=white" alt="Linux AppImage">
+  <a href="docs/XBOX.md"><img src="https://img.shields.io/badge/Xbox_Series_X%7CS-Developer_Mode-6fd12a?style=for-the-badge&labelColor=0b1a06" alt="Xbox Series X|S in Developer Mode"></a>
   <img src="https://img.shields.io/badge/Vulkan-renderer-6fd12a?style=for-the-badge&labelColor=0b1a06&logo=vulkan&logoColor=white" alt="Vulkan">
   <a href="COPYING"><img src="https://img.shields.io/badge/license-GPL--3.0-6fd12a?style=for-the-badge&labelColor=0b1a06" alt="GPL-3.0"></a>
 </p>
@@ -49,7 +55,8 @@ https://github.com/user-attachments/assets/bf62adff-002a-4dc6-9b28-eee775181646
 
 ---
 
-**xbased** plays original Xbox games on a PC. It reimplements the Xbox kernel
+**xbased** plays original Xbox games on a PC, and on an Xbox Series X|S in
+Developer Mode. It reimplements the Xbox kernel
 and renders the NV2A graphics at a high level on Vulkan, the MCPX audio is
 emulated accurately, and everything runs from a dashboard of its own made to
 feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
@@ -60,12 +67,14 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 |---|---|---|
 | **Windows** 10/11 (x64) | `xbased-1.2.29-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
 | **Linux** (x86-64) | `xbased-1.2.29-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.2.29-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
-You can get both from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
+You can get all three from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
 You'll need a graphics card with Vulkan 1.1 or newer (1.3 works best), a CPU
 with SSE4.1 and your own game images (ISO or XISO) dumped from discs you own.
-xbased doesn't include any copyrighted Xbox software.
+xbased doesn't include any copyrighted Xbox software. On the Xbox you need the
+console in Developer Mode and a USB drive for your games.
 
 ## Features
 
@@ -271,7 +280,15 @@ You can also start a game from the command line with
 same lines the settings files use (`scale=2`, `uncap`, `crt=2`,
 `fullscreen=0`, `mod=<patch>`...). On Windows the settings are kept beside the
 executable, in `xbased.ini` for all games and `games/<TITLE ID>.<version>.ini`
-for each one. On Linux they're in `~/.local/share/xbased/`.
+for each one. On Linux they're in `~/.local/share/xbased/`, and on the Xbox
+in the app's own storage on the console.
+
+### On Xbox Series X|S
+
+The Xbox version is the same emulator with the same dashboard, built for the
+console. Put the console in Developer Mode, install the `.appx` from your PC
+through the Device Portal, set it to run as a game, and add your games from a
+USB drive. The [Xbox guide](docs/XBOX.md) walks you through each step.
 
 ### Default keyboard controls
 
@@ -343,6 +360,9 @@ xbased builds with clang and CMake on Windows (MSYS2 CLANG64) and on Linux.
   terms are in [shaders/README.md](shaders/README.md).
 - SDL3, Zydis, libslirp, libchdr, xxHash, volk, Vulkan Memory Allocator, glslang,
   SPIRV-Reflect and the other components are listed in [LICENSE](LICENSE).
+- On the Xbox, [SDL3-uwp](https://github.com/XboxEmulationHub/SDL3-uwp) runs
+  SDL3 as a console app, and [Mesa](https://mesa3d.org)'s Dozen
+  runs the Vulkan renderer over Direct3D 12.
 
 ## Thanks
 

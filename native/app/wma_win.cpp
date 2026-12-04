@@ -16,6 +16,54 @@
 
 #include <cstring>
 
+#ifdef XBASED_UWP
+#include <cstdio>
+
+#include "native/compat/uwp/uwp.h"
+
+/* Media Foundation looked up, not imported (an app that loads where a DLL of
+ * it is missing, the songs then left as they are) */
+namespace mfdyn {
+typedef HRESULT(STDAPICALLTYPE *StartupFn)(ULONG, DWORD);
+typedef HRESULT(STDAPICALLTYPE *ShutdownFn)(void);
+typedef HRESULT(STDAPICALLTYPE *MediaTypeFn)(IMFMediaType **);
+typedef HRESULT(STDAPICALLTYPE *ReaderFn)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+typedef HRESULT(STDAPICALLTYPE *WriterFn)(LPCWSTR, IMFByteStream *, IMFAttributes *, IMFSinkWriter **);
+typedef HRESULT(STDAPICALLTYPE *TypesFn)(REFGUID, DWORD, IMFAttributes *, IMFCollection **);
+StartupFn startup;
+ShutdownFn shutdown;
+MediaTypeFn media_type;
+ReaderFn reader;
+WriterFn writer;
+TypesFn types;
+
+bool load()
+{
+    static int state;       /* 1 there, -1 not */
+    if (!state) {
+        HMODULE plat = LoadLibraryW(L"mfplat.dll"), rw = LoadLibraryW(L"mfreadwrite.dll"), mf = LoadLibraryW(L"mf.dll");
+        if (plat && rw && mf) {
+            startup = (StartupFn)(void *)GetProcAddress(plat, "MFStartup");
+            shutdown = (ShutdownFn)(void *)GetProcAddress(plat, "MFShutdown");
+            media_type = (MediaTypeFn)(void *)GetProcAddress(plat, "MFCreateMediaType");
+            reader = (ReaderFn)(void *)GetProcAddress(rw, "MFCreateSourceReaderFromURL");
+            writer = (WriterFn)(void *)GetProcAddress(rw, "MFCreateSinkWriterFromURL");
+            types = (TypesFn)(void *)GetProcAddress(mf, "MFTranscodeGetAudioOutputAvailableTypes");
+        }
+        state = startup && shutdown && media_type && reader && writer && types ? 1 : -1;
+    }
+    return state > 0;
+}
+}  // namespace mfdyn
+
+#define MFStartup mfdyn::startup
+#define MFShutdown mfdyn::shutdown
+#define MFCreateMediaType mfdyn::media_type
+#define MFCreateSourceReaderFromURL mfdyn::reader
+#define MFCreateSinkWriterFromURL mfdyn::writer
+#define MFTranscodeGetAudioOutputAvailableTypes mfdyn::types
+#endif
+
 namespace {
 
 template <class T>
@@ -69,9 +117,47 @@ IMFMediaType *wma_type()
     return best;
 }
 
+#ifdef XBASED_UWP
+bool encode(const char *src, const char *dst, uint32_t *ms);
+#endif
+
 }  // namespace
 
+#ifdef XBASED_UWP
+/* Media Foundation opens its files itself, as the app's container lets it
+ * (LocalState, not the USB drive): the song read from a copy there (its
+ * extension kept, which picks the decoder), the file made there (.wma, which
+ * picks the writer) and copied where it goes */
 extern "C" bool st_encode_wma(const char *src, const char *dst, uint32_t *ms)
+{
+    *ms = 0;
+    if (!mfdyn::load()) {
+        return false;
+    }
+    const char *ext = strrchr(src, '.');
+    if (ext && (strchr(ext, '\\') || strchr(ext, '/'))) {
+        ext = nullptr;
+    }
+    char tsrc[1100], tdst[1100];
+    snprintf(tsrc, sizeof(tsrc), "%swma-in%s", uwp_local_dir(), ext ? ext : "");
+    snprintf(tdst, sizeof(tdst), "%swma-out.wma", uwp_local_dir());
+    if (!CopyFileA(src, tsrc, FALSE)) {
+        return false;
+    }
+    bool ok = encode(tsrc, tdst, ms);
+    DeleteFileA(tsrc);
+    if (ok) {
+        ok = CopyFileA(tdst, dst, FALSE) != 0;
+    }
+    DeleteFileA(tdst);
+    return ok;
+}
+
+namespace {
+bool encode(const char *src, const char *dst, uint32_t *ms)
+#else
+extern "C" bool st_encode_wma(const char *src, const char *dst, uint32_t *ms)
+#endif
 {
     wchar_t wsrc[1100], wdst[1100];
     if (!wide(src, wsrc, 1100) || !wide(dst, wdst, 1100)) {
@@ -168,4 +254,7 @@ done:
     }
     return ok;
 }
+#ifdef XBASED_UWP
+}  // namespace
+#endif
 #endif

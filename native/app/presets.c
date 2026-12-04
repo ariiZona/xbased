@@ -39,6 +39,12 @@ static bool is_file(const char *p)
 /* rel under a shaders folder: the data folder's, then the program's */
 static bool find(const char *rel, char *out, size_t n)
 {
+#ifdef XBASED_UWP
+    /* the Xbox: no librashader (its DLL a desktop one), the built-in filters only */
+    (void)rel;
+    out[0] = 0;
+    return false;
+#endif
     const char *dirs[2] = {cfg_data_dir(), cfg_exe_dir()};
     for (int i = 0; i < 2; i++) {
         snprintf(out, n, "%sshaders/%s", dirs[i], rel);
@@ -106,6 +112,11 @@ static int by_name(const void *a, const void *b)
 
 int nc_presets_user(char (*names)[128], int max)
 {
+#ifdef XBASED_UWP
+    (void)names;
+    (void)max;
+    return 0;
+#endif
     const char *dirs[2] = {cfg_data_dir(), cfg_exe_dir()};
     int n = 0;
     for (int i = 0; i < 2 && n < max; i++) {

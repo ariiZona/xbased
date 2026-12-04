@@ -32,6 +32,9 @@
 #include <string.h>
 
 #include <SDL3/SDL.h>
+#ifdef XBASED_UWP
+#include "native/compat/uwp/uwp.h"
+#endif
 
 #define EP_OUT 4
 #define EP_IN  5
@@ -89,6 +92,7 @@ static void streams_format(Comm *c)
     }
 }
 
+#ifndef XBASED_UWP
 /* the microphone's stream, as the device adds to it: no more than 200 ms
  * kept for a title that doesn't read it */
 static void SDLCALL mic_put(void *opaque, SDL_AudioStream *s, int additional, int total)
@@ -100,6 +104,7 @@ static void SDLCALL mic_put(void *opaque, SDL_AudioStream *s, int additional, in
         SDL_ClearAudioStream(s);
     }
 }
+#endif
 
 static void streams_open(Comm *c)
 {
@@ -107,10 +112,12 @@ static void streams_open(Comm *c)
         return;
     }
     c->opened = true;
+#ifndef XBASED_UWP
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         nc_log("xbased-native-usb", "communicator: no audio (%s)", SDL_GetError());
         return;
     }
+#endif
     const SDL_AudioSpec spec = {SDL_AUDIO_S16LE, 1, (int)c->rate};
 #ifdef XBASED_DEVCTL
     const char *wav = getenv("NC_VOICE_IN_WAV");
@@ -126,6 +133,11 @@ static void streams_open(Comm *c)
             nc_log("xbased-native-usb", "communicator: %s unread (%s)", wav, SDL_GetError());
         }
     } else {
+#ifdef XBASED_UWP
+        /* the Xbox: SDL's devices never open there (the emulation would
+         * wait on it), and XAudio2 has no microphone */
+        nc_log("xbased-native-usb", "communicator: no microphone on the Xbox");
+#else
         c->mic = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
         if (c->mic) {
             SDL_SetAudioStreamPutCallback(c->mic, mic_put, c);
@@ -134,11 +146,19 @@ static void streams_open(Comm *c)
         } else {
             nc_log("xbased-native-usb", "communicator: no microphone (%s)", SDL_GetError());
         }
+#endif
     }
+#ifdef XBASED_UWP
+    c->ear = uwp_audio_open(&spec, 0, NULL, NULL);     /* (uwp_audio.c) */
+    if (c->ear) {
+        uwp_audio_pause(c->ear, false);
+    } else {
+#else
     c->ear = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (c->ear) {
         SDL_ResumeAudioStreamDevice(c->ear);
     } else {
+#endif
         nc_log("xbased-native-usb", "communicator: no earpiece output (%s)", SDL_GetError());
     }
 }

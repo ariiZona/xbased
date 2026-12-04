@@ -29,8 +29,16 @@ static LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep)
         /* a guest DIV/IDIV's #DE in translated code */
         info.si_signo = SIGFPE;
         info.si_code = er->ExceptionCode == EXCEPTION_INT_OVERFLOW ? NC_FPE_OVERFLOW : 0;
+#ifdef XBASED_UWP
+        if (!nc_core_fault(g_fault_core, SIGFPE, &info, ep->ContextRecord)) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        nc_cpu_code_ready();
+        return EXCEPTION_CONTINUE_EXECUTION;
+#else
         return nc_core_fault(g_fault_core, SIGFPE, &info, ep->ContextRecord) ? EXCEPTION_CONTINUE_EXECUTION
                                                                              : EXCEPTION_CONTINUE_SEARCH;
+#endif
     }
 #endif
     if (!g_fault_core || er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) {
@@ -42,8 +50,16 @@ static LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep)
     info.nc_write = er->ExceptionInformation[0] == 1;
 #endif
     nc_cpu_fault_note_write(er->ExceptionInformation[0] == 1);
+#ifdef XBASED_UWP
+    if (!nc_core_fault(g_fault_core, SIGSEGV, &info, ep->ContextRecord)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    nc_cpu_code_ready();    /* (the fault may have invalidated code: jit_mem.h) */
+    return EXCEPTION_CONTINUE_EXECUTION;
+#else
     return nc_core_fault(g_fault_core, SIGSEGV, &info, ep->ContextRecord) ? EXCEPTION_CONTINUE_EXECUTION
                                                                            : EXCEPTION_CONTINUE_SEARCH;
+#endif
 }
 
 #ifdef _WIN32

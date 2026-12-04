@@ -89,7 +89,16 @@ if(NC_LINUX_X64)
 else()
   set(NC_PLATFORM_SOURCES core/vm.c core/vm_win.cpp core/fault_win.c core/jmp_x64.c cpu/cpu_x86.cpp cpu/x64emu.cpp compat/win/win.c)
   set(NC_CPU_LIB nc_zydis)
-  set(NC_SYS_LIBS ws2_32 iphlpapi winmm bcrypt dwmapi synchronization pthread)
+  if(XBASED_UWP)
+    # the translated code's pages one view written, one run (core/jit_mem.c)
+    list(APPEND NC_PLATFORM_SOURCES core/jit_mem.c)
+    # the app container's API sets first (windowsapp: what a UWP app may
+    # import, the FromApp file and memory functions among them); no winmm,
+    # no DWM on the Xbox (compat/uwp)
+    set(NC_SYS_LIBS "${NC_UWP_VCRT}" windowsapp ws2_32 iphlpapi bcrypt synchronization runtimeobject pthread)
+  else()
+    set(NC_SYS_LIBS ws2_32 iphlpapi winmm bcrypt dwmapi synchronization pthread)
+  endif()
 endif()
 
 add_library(xbased_native STATIC

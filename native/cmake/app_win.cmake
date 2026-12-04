@@ -41,8 +41,20 @@ if(WIN32)
     "${CMAKE_CURRENT_SOURCE_DIR}/app/wma_win.cpp")
   # the linker's map: the profile's offsets resolved where there is no debug info (XBASED_PROF)
   target_link_options(xbased PRIVATE "-Wl,-Map=$<TARGET_FILE_DIR:xbased>/xbased.map")
-  target_link_libraries(xbased PRIVATE ole32 uuid shell32 mpr)   # the desktop shortcuts (app/ui/shortcut.c); mpr: a network drive's share (dash_browse.c)
-  target_link_libraries(xbased PRIVATE mf mfplat mfreadwrite mfuuid)   # the custom soundtracks' songs into WMA (app/wma_win.cpp)
+  if(XBASED_UWP)
+    # the Xbox's: its files and the system's functions an app may import
+    # (compat/uwp), objects of the executable's own so they come before the
+    # import libraries' (no shortcuts nor network drives there)
+    target_sources(xbased PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_fs.c"
+      "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_sys.c" "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_http.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_audio.c")
+    # Media Foundation looked up (app/wma_win.cpp); msxml6: the downloads' GUIDs (compat/uwp/uwp_http.cpp);
+    # xaudio2_9: the sound out (compat/uwp/uwp_audio.c)
+    target_link_libraries(xbased PRIVATE windowsapp uuid mfuuid msxml6 xaudio2_9)
+  else()
+    target_link_libraries(xbased PRIVATE ole32 uuid shell32 mpr)   # the desktop shortcuts (app/ui/shortcut.c); mpr: a network drive's share (dash_browse.c)
+    target_link_libraries(xbased PRIVATE mf mfplat mfreadwrite mfuuid)   # the custom soundtracks' songs into WMA (app/wma_win.cpp)
+  endif()
 else()
   add_executable(xbased ${NC_APP_SOURCES})
 endif()
@@ -53,6 +65,11 @@ set_target_properties(xbased PROPERTIES OUTPUT_NAME xbased)
 set(XBASED_VERSION 1.2.29)
 string(REPLACE "." "," XBASED_VERSION_RC "${XBASED_VERSION}")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/app/version.h.in" "${CMAKE_CURRENT_BINARY_DIR}/gen/xbased_version.h" @ONLY)
+if(XBASED_UWP)
+  # the package's manifest at this version, beside xbased.exe (app/uwp: its
+  # images too; tools/release/package_xbox.ps1 puts the package together)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/app/uwp/AppxManifest.xml.in" "${CMAKE_CURRENT_BINARY_DIR}/AppxManifest.xml" @ONLY)
+endif()
 if(WIN32)
   # (the resource compiler leaves no list of its includes: the version's
   # header named, else xbased.rc kept an older version after a bump)

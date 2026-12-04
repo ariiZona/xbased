@@ -2,6 +2,23 @@
 
 ## 1.2.29 (2026-12)
 
+### Xbox Series X|S
+- xbased now runs on the Xbox Series X and Series S in Developer Mode, as
+  `xbased-1.2.29-xbox-x64.appx`. It's the same emulator as on Windows and
+  Linux, built from the same code with the same dashboard and settings, and
+  the Windows and Linux versions don't change. You install it from a PC
+  through the console's Device Portal and set it to run as a game. Your
+  games go on a USB drive, and settings, saves and savestates stay in the
+  app's own storage on the console. docs/XBOX.md has the steps.
+- The Vulkan renderer runs on the console through Mesa's Dozen, which draws
+  with Direct3D 12.
+- Settings leave out what a console can't use. There's no full screen
+  setting or desktop shortcut, the frame rate limits are the TV's 60 and
+  120 fps, and the built-in CRT filters are there without the shader
+  presets. Text fields, like an address in Online or a game's name, come
+  with an on-screen keyboard for the controller. New versions are installed
+  from the PC, and the dashboard tells you when one comes out for the Xbox.
+
 ### New
 - Settings › Video › Upscaling has Integer scaling (#541). The picture is
   shown at whole multiples of its pixels, the largest that fits the window,

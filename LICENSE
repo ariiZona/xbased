@@ -49,3 +49,11 @@ above:
   glslang, volk, SPIRV-Reflect, nv2a_vsh_cpu, libchdr with its LZMA SDK and
   zstd decoders, xxHash, libslirp, zlib, and on Windows the LLVM C++ runtime
   (libc++, compiler-rt) and winpthreads. Their licenses are in licenses/.
+- The Xbox Series X|S package (tools/release/package_xbox.ps1) also carries
+  three prebuilt libraries, each in its licenses folder: SDL3 as the
+  SDL3-uwp project builds it for UWP apps (zlib,
+  https://github.com/XboxEmulationHub/SDL3-uwp), Mesa's Dozen, the Vulkan
+  driver over Direct3D 12 the renderer runs on there (vulkan_dzn.dll, MIT,
+  https://mesa3d.org), and the DXIL signer of Microsoft's DirectX Shader
+  Compiler that Dozen loads (dxil.dll), under Microsoft's own terms for
+  redistributing it.

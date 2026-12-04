@@ -640,7 +640,13 @@ static VkPipeline pipeline(VkShaderModule fs, VkFormat fmt)
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
         .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_ps.pl };
     VkPipeline p = VK_NULL_HANDLE;
+#ifdef XBASED_DOZEN
+    const VkResult r = T.vkCreateGraphicsPipelines(g_hvk.dev, VK_NULL_HANDLE, 1, &gci, NULL, &p);
+    if (r != VK_SUCCESS) {
+        hle_log("xbased-hle-back", "present: a pipeline (format %d) failed: %d", (int)fmt, r);
+#else
     if (T.vkCreateGraphicsPipelines(g_hvk.dev, VK_NULL_HANDLE, 1, &gci, NULL, &p) != VK_SUCCESS) {
+#endif
         p = VK_NULL_HANDLE;
     }
     return p;
@@ -869,6 +875,13 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     VkSwapchainKHR old = g_ps.sc;
     if (old) {
         idle();
+#ifdef XBASED_UWP
+        /* a CoreWindow takes one swapchain at a time (DXGI's): the old one
+         * gone before the new one is made */
+        drop_images();
+        T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
+        old = g_ps.sc = VK_NULL_HANDLE;
+#endif
     }
     g_ps.shot_can = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     VkSwapchainCreateInfoKHR ci = {
@@ -1596,6 +1609,9 @@ static void remote_drop(void)
  * folder): any module that exports its add-on entry */
 static bool reshade_loaded(void)
 {
+#ifdef XBASED_UWP
+    return false;   /* (none on the Xbox) */
+#endif
     HMODULE mods[512];
     DWORD bytes = 0;
     if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &bytes)) {
@@ -2134,6 +2150,11 @@ static void set_src(PsFrame *f, VkDescriptorSet ds, VkImageView src)
 static void quad_ds(VkCommandBuffer cb, PsFrame *f, VkDescriptorSet ds, VkPipeline p, VkImageView src,
                     const float pc[8], uint32_t w, uint32_t h)
 {
+#ifdef XBASED_DOZEN
+    if (!p) {
+        return;                         /* its pipeline failed (logged where it was made) */
+    }
+#endif
     set_src(f, ds, src);
     VkViewport vp = { 0, 0, (float)w, (float)h, 0.0f, 1.0f };
     VkRect2D sc = { { 0, 0 }, { w, h } };
@@ -2542,7 +2563,13 @@ static VkPipeline ov_pipeline(VkFormat fmt, uint32_t blend)
         .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
         .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_ps.pl };
     VkPipeline p = VK_NULL_HANDLE;
+#ifdef XBASED_DOZEN
+    const VkResult r = T.vkCreateGraphicsPipelines(g_hvk.dev, VK_NULL_HANDLE, 1, &gci, NULL, &p);
+    if (r != VK_SUCCESS) {
+        hle_log("xbased-hle-back", "present: a pipeline failed: %d", r);
+#else
     if (T.vkCreateGraphicsPipelines(g_hvk.dev, VK_NULL_HANDLE, 1, &gci, NULL, &p) != VK_SUCCESS) {
+#endif
         p = VK_NULL_HANDLE;
     }
     return p;

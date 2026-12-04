@@ -809,6 +809,9 @@ bool nc_cache_state_load(NcRd *r, unsigned v)
         }
         if (ok) {
             /* the partition's head (the FATX superblock, the cache table) */
+#ifdef XBASED_UWP
+            nc_io_raw_forget();
+#endif
             char p[600];
             snprintf(p, sizeof(p), "%s/raw-partition%u.bin", nc_io_hdd_root(), cp.part);
             if (cp.raw_len) {

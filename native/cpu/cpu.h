@@ -183,6 +183,11 @@ bool nc_cpu_sample_pc(NcCpu *cpu, uintptr_t host_pc, uint32_t *eip);
  * makes the guest run from it when the signal handler returns. */
 NcFrame *nc_cpu_fault_frame(NcCpu *cpu, void *ucontext);
 void nc_cpu_fault_resume(NcCpu *cpu, void *ucontext);
+#ifdef XBASED_UWP
+/* the code written since it last ran executable again (core/jit_mem.h:
+ * W^X on the Xbox), before a fault's handler goes back to it */
+void nc_cpu_code_ready(void);
+#endif
 /* The faulting access was a write (the front end's exception handler noted it). */
 bool nc_cpu_fault_is_write(const void *ucontext);
 

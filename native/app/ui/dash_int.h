@@ -198,6 +198,17 @@ void scr_find(void);
 bool dash_osk(float x, float y, float ks, const In *in, char *buf, size_t cap);
 void dash_text_type(char *buf, size_t cap, const char *s);
 void dash_text_rub_out(char *buf);
+#ifdef XBASED_UWP
+/* The Xbox's text fields (an address, a game's name): no keyboard comes up
+ * there for a gamepad, so one on the screen, in a panel over it. While a
+ * field is edited its screen takes the input first (dash_text_take: D.in
+ * into *in, its presses gone from D.in, typed text kept), then after its
+ * list draws the panel with it: true when it's done (Done, B, Enter), the
+ * text in buf (cap) kept. Its hints are the screen's to draw (the keys'). */
+void dash_text_take(In *in);
+bool dash_text_panel(const In *in, const char *label, char *buf, size_t cap);
+void dash_text_hints(const In *in);
+#endif
 /* The cover picker (dash_cover.c): box art to choose for g, by its name or
  * a search, or a picture file of the user's (dash_cover_from_file, dash.c's
  * file dialog, once the picker is closed). */
@@ -211,6 +222,10 @@ void dash_cover_from_file(void);
 void dash_browse_games(void);
 void dash_browse_file(const char *title, const char *exts, SDL_DialogFileCallback cb, void *ud);
 void dash_browse_folder(const char *title, SDL_DialogFileCallback cb, void *ud);
+#ifdef XBASED_UWP
+/* the drives looked at behind, ahead of the first browse (the Xbox's broker is slow) */
+void dash_browse_warm(void);
+#endif
 /* the custom soundtracks made again from the folder set (soundtracks.c), on their thread */
 void dash_soundtracks_sync(void);
 void scr_browse(void);

@@ -191,10 +191,37 @@ int hle_host_anisotropy(void)
     return g_anisotropy;
 }
 
+#ifdef XBASED_UWP
+#include <windows.h>
+WINBASEAPI HMODULE WINAPI LoadPackagedLibrary(LPCWSTR lpwLibFileName, DWORD Reserved);
+#endif
+
 /* The system driver's entry point. */
 void *hle_host_vk_loader(void)
 {
     static PFN_vkGetInstanceProcAddr gipa;
+#ifdef XBASED_UWP
+    /* the Xbox: no Vulkan loader, the package's own driver (Mesa's Dozen,
+     * Vulkan on Direct3D 12) called as the loader would, through its ICD
+     * entry points */
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        HMODULE m = LoadPackagedLibrary(L"vulkan_dzn.dll", 0);
+        if (!m) {
+            nc_log("xbased-native", "vk: vulkan_dzn.dll didn't load: %lu", GetLastError());
+            return NULL;
+        }
+        typedef VkResult(VKAPI_PTR * NegotiateFn)(uint32_t *);
+        NegotiateFn neg = (NegotiateFn)(void *)GetProcAddress(m, "vk_icdNegotiateLoaderICDInterfaceVersion");
+        uint32_t ver = 5;
+        if (neg) {
+            neg(&ver);
+        }
+        gipa = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(m, "vk_icdGetInstanceProcAddr");
+        nc_log("xbased-native", "vk: Dozen (vulkan_dzn.dll), ICD interface %u", ver);
+    }
+#endif
     /* (desktop: none here, volk finds the system's loader, vulkan-1.dll or libvulkan.so.1) */
     return (void *)gipa;
 }

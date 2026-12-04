@@ -35,6 +35,14 @@ static bool amd(const HleDriver *d)
     return d->props.vendorID == 0x1002;
 }
 
+#ifdef XBASED_DOZEN
+/* Mesa's Vulkan over D3D12 (the Xbox build's) */
+static bool dozen(const HleDriver *d)
+{
+    return d->drv.driverID == VK_DRIVER_ID_MESA_DOZEN;
+}
+#endif
+
 /* Seen on (driver, version, what showed it). */
 static const HleQuirk k_quirks[] = {
     { HLE_QUIRK_STATE_AFTER_PIPELINE, "state_after_pipeline", NULL },
@@ -45,6 +53,19 @@ static const HleQuirk k_quirks[] = {
      * integers at offset 3, which AMD's vertex fetch reads only at an offset
      * their size divides. */
     { HLE_QUIRK_VB_ALIGN, "vb_align", amd },
+#ifdef XBASED_DOZEN
+    /* Dozen on the Xbox Series X (another emulator's findings on the
+     * console, 2026): E_INVALIDARG for an input element's AlignedByteOffset
+     * 4 doesn't divide, and garbage models with the binding moved instead */
+    { HLE_QUIRK_VB_ALIGN4, "vb_align4", dozen },
+    /* Dozen without options15 (the console's caps emulated on a GeForce,
+     * 2026-12-03): Sniper Elite and Conflict Desert Storm II at a quarter
+     * of their speed */
+    { HLE_QUIRK_FAN_LISTS, "fan_lists", dozen },
+    /* Dozen without options13 (the console's caps emulated on a GeForce,
+     * 2026-12-03): SNK vs. Capcom at two thirds of its speed */
+    { HLE_QUIRK_COPY_ALIGN, "copy_align", dozen },
+#endif
 };
 
 static uint32_t g_defaults;

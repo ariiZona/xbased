@@ -37,6 +37,20 @@
 
 extern "C" void nc_vm_reprotect(NcVm *vm, uint32_t va, uint32_t len);
 
+#ifdef XBASED_UWP
+/* The Xbox's (an app's container): the placeholder functions' own, from
+ * api-ms-win-core-memory-l1-1-6 (Windows 10 1803 up, as Dolphin's UWP
+ * build has them for its fastmem) */
+extern "C" {
+WINBASEAPI PVOID WINAPI VirtualAlloc2FromApp(HANDLE Process, PVOID BaseAddress, SIZE_T Size, ULONG AllocationType,
+                                             ULONG PageProtection, MEM_EXTENDED_PARAMETER *ExtendedParameters,
+                                             ULONG ParameterCount);
+WINBASEAPI PVOID WINAPI MapViewOfFile3FromApp(HANDLE FileMapping, HANDLE Process, PVOID BaseAddress, ULONG64 Offset,
+                                              SIZE_T ViewSize, ULONG AllocationType, ULONG PageProtection,
+                                              MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount);
+}
+#endif
+
 namespace {
 
 typedef PVOID(WINAPI *VirtualAlloc2Fn)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void *, ULONG);
@@ -202,6 +216,12 @@ bool reserve_low(uint64_t *bad_lo, uint64_t *bad_hi, DWORD *err)
 
 bool load_api()
 {
+#ifdef XBASED_UWP
+    p_VirtualAlloc2 = (VirtualAlloc2Fn)(void *)VirtualAlloc2FromApp;
+    p_MapViewOfFile3 = (MapViewOfFile3Fn)(void *)MapViewOfFile3FromApp;
+    p_UnmapViewOfFile2 = UnmapViewOfFile2;
+    return true;
+#endif
     HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
     p_VirtualAlloc2 = (VirtualAlloc2Fn)(void *)GetProcAddress(kb, "VirtualAlloc2");
     p_MapViewOfFile3 = (MapViewOfFile3Fn)(void *)GetProcAddress(kb, "MapViewOfFile3");

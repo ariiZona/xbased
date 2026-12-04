@@ -158,8 +158,16 @@ typedef struct FixedKey {
     VkSampler smp[HLE_FF_STAGES];
 } FixedKey;
 
+#ifdef XBASED_DOZEN
+/* the Xbox's D3D12 driver finds a descriptor's heap by the 64 KB block it
+ * sits in: a pool past 4095 descriptors of one kind (16 bytes each) gets
+ * the wrong heap, SVC Chaos crashed on its 819th set's samplers */
+#define FX_POOLS 64                     /* a command buffer's pools of draw sets */
+#define FX_SETS  256                    /* sets a pool: 3072 images, 1280 samplers */
+#else
 #define FX_POOLS 16                     /* a command buffer's pools of draw sets */
 #define FX_SETS  1024                   /* sets a pool */
+#endif
 
 static struct {
     bool ready;
@@ -1087,16 +1095,39 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
     VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
                             .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b };
     T.vkCmdPipelineBarrier2(cb, &di);
+#ifdef XBASED_DOZEN
+    /* arena: face-major, then levels (front end, HleCmdTex); row_align:
+     * each level at a 512-byte boundary, its rows row_align bytes apart
+     * rounded up */
+    VkBufferImageCopy r[6 * 16];
+    const HleFmtInfo *fi = hle_fmt_info(c->xfmt);
+    const uint32_t ra = c->row_align, bw = fi->flags & HLE_FI_DXT ? 4 : 1;
+    const uint32_t bb = fi->flags & HLE_FI_DXT ? fi->bpp * 2 : fi->bpp / 8;
+#else
     /* arena: face-major, then levels (front end, HleCmdTex) */
     VkBufferImageCopy r[6 * 16];
+#endif
     uint32_t pos = c->arena_off, n = MIN(c->levels, 16u), nr = 0;
     for (uint32_t f = 0; f < t->faces; f++) {
         for (uint32_t l = 0; l < c->levels; l++) {
             uint32_t w = MAX(c->w >> l, 1u), h = MAX(c->h >> l, 1u), row;
             uint32_t dd = MAX(cd >> l, 1u), bytes = level_bytes(c->xfmt, w, h, &row) * dd;
+#ifdef XBASED_DOZEN
+            uint32_t len = 0;
+            if (ra && row) {
+                pos = c->arena_off + ROUND_UP(pos - c->arena_off, 512u);
+                bytes = bytes / row * ROUND_UP(row, ra);
+                len = ROUND_UP(row, ra) / bb * bw;
+            }
             if (l < n) {
                 r[nr++] = (VkBufferImageCopy){
                     .bufferOffset = pos,
+                    .bufferRowLength = len,
+#else
+            if (l < n) {
+                r[nr++] = (VkBufferImageCopy){
+                    .bufferOffset = pos,
+#endif
                     .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1 },
                     .imageExtent = { w, h, dd } };
             }
@@ -3263,11 +3294,19 @@ static bool dyn_kept(VkDynamicState d)
  * HleGplDesc.make) or for a whole pipeline: the vertex part's apart from
  * the pixel part's, which another thread may make at the same time */
 typedef struct ModCtx {
+#ifdef XBASED_DOZEN
+    const char *vsrc, *fsrc, *gsrc;     /* (gsrc: the point quads' geometry stage, else NULL) */
+    bool cache_only;
+    bool compile[2], vbad;
+    int64_t us[2];
+    VkShaderModule vm, fm, gm;
+#else
     const char *vsrc, *fsrc;
     bool cache_only;
     bool compile[2], vbad;
     int64_t us[2];
     VkShaderModule vm, fm;
+#endif
 } ModCtx;
 
 static HlePbResult mods_make(void *ctx, unsigned which, VkPipelineShaderStageCreateInfo *st)
@@ -3282,6 +3321,15 @@ static HlePbResult mods_make(void *ctx, unsigned which, VkPipelineShaderStageCre
         }
         st[0].module = m->vm;
         ok = m->vm != VK_NULL_HANDLE;
+#ifdef XBASED_DOZEN
+        if (ok && m->gsrc) {            /* (the vertex part's second stage) */
+            if (!m->gm) {
+                m->gm = module(HLE_SHADER_GEOMETRY, m->gsrc, m->cache_only, &m->compile[0]);
+            }
+            st[1].module = m->gm;
+            ok = m->gm != VK_NULL_HANDLE;
+        }
+#endif
     } else {
         if (!m->fm) {
             m->fm = module(HLE_SHADER_FRAGMENT, m->fsrc, m->cache_only, &m->compile[1]);
@@ -3313,6 +3361,128 @@ static bool dither_text(char *src, size_t cap, uint8_t mode)
     memcpy(src + eo + fl, call, cl);
     return true;
 }
+#ifdef XBASED_DOZEN
+
+/* Points wider than a pixel on a device drawing every point one pixel wide
+ * (HleCaps.point_quads: Dozen's D3D12, so the Xbox's): a geometry stage
+ * makes each point of a list the square its vertex stage's gl_PointSize
+ * asks for. The vertex stage's text gets that size's half in NDC (vPsz, at
+ * location 23: target pixels over the target's width and height at its
+ * scale, the console's pixels over the antialiasing scale), the geometry
+ * stage the vertex stage's outputs (read from its declarations) for each
+ * corner as they are, and the pixel stage's gl_PointCoord becomes the
+ * corner's (vPointCoord, location 23 too: 0, 0 at the top left, where the
+ * flipped viewport puts NDC y 1). Culling is off for those draws, as for
+ * points (hle_draw_cmd_draw). 1: the texts made so; 0: the vertex stage
+ * writes no size (its points one pixel, as they are), nothing changed; -1: a
+ * text had no room. */
+static bool replace_all(char *src, size_t cap, const char *from, const char *to)
+{
+    const size_t fl = strlen(from), tl = strlen(to);
+    for (char *p = strstr(src, from); p; p = strstr(p + tl, from)) {
+        const size_t n = strlen(src);
+        if (n - fl + tl + 1 > cap) {
+            return false;
+        }
+        memmove(p + tl, p + fl, n - (size_t)(p - src) - fl + 1);
+        memcpy(p, to, tl);
+    }
+    return true;
+}
+
+static bool insert_at(char *src, size_t cap, size_t at, const char *text)
+{
+    const size_t n = strlen(src), tl = strlen(text);
+    if (n + tl + 1 > cap || at > n) {
+        return false;
+    }
+    memmove(src + at + tl, src + at, n - at + 1);
+    memcpy(src + at, text, tl);
+    return true;
+}
+
+static int point_quads(char *vsrc, char *fsrc, char *gsrc, size_t cap)
+{
+    const char *ps = strstr(vsrc, "gl_PointSize = ");
+    const char *semi = ps ? strchr(ps, ';') : NULL;
+    const char *lay = strstr(vsrc, "\nlayout(");
+    if (!semi || !lay || lay > ps) {
+        return 0;
+    }
+    /* the geometry stage: the vertex stage's outputs in, the same out */
+    size_t n = (size_t)snprintf(gsrc, cap,
+        "#version 450\n"
+        "layout(points) in;\n"
+        "layout(triangle_strip, max_vertices = 4) out;\n"
+        "in gl_PerVertex { vec4 gl_Position; } gl_in[];\n"
+        "out gl_PerVertex { vec4 gl_Position; };\n"
+        "layout(location = 23) in vec2 gPsz[];\n"
+        "layout(location = 23) out vec2 vPointCoord;\n");
+    char copy[1024];
+    size_t cn = 0;
+    copy[0] = 0;
+    for (const char *l = vsrc; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        unsigned loc;
+        int at = 0;
+        if (sscanf(l, "layout(location = %u) %n", &loc, &at) != 1 || !at) {
+            continue;
+        }
+        const char *q = l + at, *o = strstr(q, "out "), *e = strchr(q, ';'), *nl = strchr(q, '\n');
+        if (!o || !e || (nl && (o > nl || e > nl)) || o < q) {
+            continue;                   /* (an input, or not one declaration) */
+        }
+        char quals[32], type[32], name[64];
+        const int ql = (int)(o - q);
+        if (ql >= (int)sizeof(quals) || sscanf(o + 4, "%31s %63[A-Za-z0-9_]", type, name) != 2) {
+            return -1;
+        }
+        memcpy(quals, q, (size_t)ql);
+        quals[ql] = 0;
+        n += (size_t)snprintf(gsrc + MIN(n, cap), n < cap ? cap - n : 0,
+                              "layout(location = %u) in %s gIn%u[];\n"
+                              "layout(location = %u) %sout %s %s;\n", loc, type, loc, loc, quals, type, name);
+        cn += (size_t)snprintf(copy + MIN(cn, sizeof(copy)), cn < sizeof(copy) ? sizeof(copy) - cn : 0,
+                               "    %s = gIn%u[0];\n", name, loc);
+    }
+    n += (size_t)snprintf(gsrc + MIN(n, cap), n < cap ? cap - n : 0,
+        "void main()\n"
+        "{\n"
+        "  vec4 p = gl_in[0].gl_Position;\n"
+        "  vec2 h = gPsz[0] * p.w;\n"
+        "  for (int i = 0; i < 4; i++) {\n"
+        "    vec2 c = vec2(float(i & 1), float(i >> 1));\n"
+        "    gl_Position = vec4(p.xy + (c * 2.0 - 1.0) * vec2(h.x, -h.y), p.zw);\n"
+        "    vPointCoord = c;\n"
+        "%s"
+        "    EmitVertex();\n"
+        "  }\n"
+        "}\n", copy);
+    if (n >= cap || cn >= sizeof(copy)) {
+        return -1;
+    }
+    /* the vertex stage's size, after its gl_PointSize, from a copy of it
+     * (Dozen reads gl_PointSize as 1.0: D3D12 has no point size), the
+     * declarations before its first, so ahead of every function */
+    const size_t at_size = (size_t)(semi + 1 - vsrc), at_decl = (size_t)(lay + 1 - vsrc),
+                 at_value = (size_t)(ps - vsrc) + strlen("gl_PointSize = ");
+    if (!insert_at(vsrc, cap, at_size,
+                   " vPsz = vec2(xbPsz) * abs(pc.vp) /\n"
+                   "    (2.0 * float(max((pc.flags >> 16) & 255u, 1u)) *\n"
+                   "     vec2((pc.flags & 16384u) != 0u ? 2.0 : 1.0, (pc.flags & 32768u) != 0u ? 2.0 : 1.0));") ||
+        !insert_at(vsrc, cap, at_value, "xbPsz = ") ||
+        !insert_at(vsrc, cap, at_decl, "layout(location = 23) out vec2 vPsz;\nfloat xbPsz = 1.0;\n")) {
+        return -1;
+    }
+    if (strstr(fsrc, "gl_PointCoord")) {
+        const char *fl = strstr(fsrc, "\nlayout(");
+        if (!fl || !replace_all(fsrc, cap, "gl_PointCoord", "vPointCoord") ||
+            !insert_at(fsrc, cap, (size_t)(fl + 1 - fsrc), "layout(location = 23) in vec2 vPointCoord;\n")) {
+            return -1;
+        }
+    }
+    return 1;
+}
+#endif
 
 /* key's pipeline: GLSL from the key (and the vertex program's tokens),
  * SPIR-V, the Vulkan pipeline. No render-thread state: the workers and the
@@ -3384,6 +3554,23 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
                 k->psh ? "combiners" : "stages", k->vs.fvf, (unsigned long long)k->vsh);
         return HLE_PB_FAILED;
     }
+#ifdef XBASED_DOZEN
+    /* a point list's points as squares where the device draws them a pixel
+     * wide (point_quads) */
+    g_autofree char *gsrc = NULL;
+    if (g_hvk.caps.point_quads && (k->topo_class & 0xFF) == 0) {
+        gsrc = g_malloc(SRC_MAX);
+        const int pq = point_quads(vsrc, fsrc, gsrc, SRC_MAX);
+        if (pq < 0) {
+            hle_log("xbased-hle-pipe", "point quads: no room in the texts");
+            return HLE_PB_FAILED;
+        }
+        if (!pq) {
+            g_free(gsrc);
+            gsrc = NULL;
+        }
+    }
+#endif
     if (!uber && k->pk.dither && !dither_text(fsrc, SRC_MAX, k->pk.dither)) {
         hle_log("xbased-hle-pipe", "pixel shader: no room for the dither");
         return HLE_PB_FAILED;
@@ -3407,6 +3594,16 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
             fputs(fsrc, tf);
             fclose(tf);
         }
+#ifdef XBASED_DOZEN
+        if (gsrc) {
+            snprintf(tp, sizeof(tp), "%s.geom", t_devtexts);
+            tf = fopen(tp, "w");
+            if (tf) {
+                fputs(gsrc, tf);
+                fclose(tf);
+            }
+        }
+#endif
         return HLE_PB_FAILED;
     }
 #endif
@@ -3429,6 +3626,26 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
      * part the libraries already hold (gpl.h), so a pipeline linked from parts it
      * has costs no SPIR-V (each stage's was a few milliseconds of glslang's at a
      * new pipeline's first draw, cold) */
+#ifdef XBASED_DOZEN
+    ModCtx mc = { .vsrc = vsrc, .fsrc = fsrc, .gsrc = gsrc, .cache_only = cache_only };
+    /* (gpl.c: the vertex part's key, its geometry stage's) */
+    const uint64_t gs_hash = gsrc ? key_hash(gsrc, strlen(gsrc)) : 0;
+    VkPipeline p = VK_NULL_HANDLE;
+    VkResult vr = VK_SUCCESS;
+    double parts_ms = -1;               /* linked from libraries: the time building parts */
+    {
+        /* the vertex stage, the point quads' geometry stage, the pixel stage (fi) */
+        VkPipelineShaderStageCreateInfo st[3] = {
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+              .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = VK_NULL_HANDLE, .pName = "main" },
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+              .stage = gsrc ? VK_SHADER_STAGE_GEOMETRY_BIT : VK_SHADER_STAGE_FRAGMENT_BIT,
+              .module = VK_NULL_HANDLE, .pName = "main" },
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+              .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = VK_NULL_HANDLE, .pName = "main" },
+        };
+        const unsigned fi = gsrc ? 2 : 1;
+#else
     ModCtx mc = { .vsrc = vsrc, .fsrc = fsrc, .cache_only = cache_only };
     const uint64_t gs_hash = 0;         /* (gpl.c: the vertex part's key; no geometry stage here) */
     VkPipeline p = VK_NULL_HANDLE;
@@ -3441,6 +3658,7 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
             { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
               .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = VK_NULL_HANDLE, .pName = "main" },
         };
+#endif
         static const VkPrimitiveTopology k_class[3] = {
             VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
@@ -3458,6 +3676,11 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
                            ((k->topo_class >> 8) & 3) == 2 ? VK_POLYGON_MODE_POINT :
                            VK_POLYGON_MODE_FILL,
             .lineWidth = (k->topo_class >> 16) ? (float)(k->topo_class >> 16) / 8.0f : 1.0f };
+#ifdef XBASED_DOZEN
+        if (gsrc) {
+            rs.polygonMode = VK_POLYGON_MODE_FILL;  /* (the quads are points: no fill mode) */
+        }
+#endif
         VkPipelineMultisampleStateCreateInfo ms = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
             .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
@@ -3555,7 +3778,11 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
             .stencilAttachmentFormat = stencil ? df : VK_FORMAT_UNDEFINED };
         VkGraphicsPipelineCreateInfo gci = {
             .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
+#ifdef XBASED_DOZEN
+            .stageCount = fi + 1, .pStages = st, .pInputAssemblyState = &ia,
+#else
             .stageCount = 2, .pStages = st, .pInputAssemblyState = &ia,
+#endif
             .pVertexInputState = g_hvk.caps.vids ? NULL : &vis,
             .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
             .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
@@ -3589,7 +3816,11 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
             ok.cf = (uint32_t)cf;
             ok.df = (uint32_t)df;
             /* (the stages' modules made as their parts are: mods_make) */
+#ifdef XBASED_DOZEN
+            const VkPipelineShaderStageCreateInfo pre_st[2] = { st[0], st[1] };
+#else
             const VkPipelineShaderStageCreateInfo pre_st[1] = { st[0] };
+#endif
             /* (the interpreters' parts their own: their layout) */
             const HleGplDesc gd = {
                 .vi_key = (uint64_t)ia.topology + 1 + (uber ? 0x100 : 0),
@@ -3598,7 +3829,11 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
                 .out_key = key_hash(&ok, sizeof(ok)) ^ (uber ? 0x9E3779B97F4A7C15ull : 0) ^
                            (loopf ? 0xC2B2AE3D27D4EB4Full : 0),
                 .out_flags = loopf,
+#ifdef XBASED_DOZEN
+                .pre_stages = pre_st, .npre_stages = fi, .fs_stage = &st[fi],
+#else
                 .pre_stages = pre_st, .npre_stages = 1, .fs_stage = &st[1],
+#endif
                 .vis = &vis, .ia = &ia, .vp = &vp, .rs = &rs, .ms = &ms, .ds = &ds, .cb = &cb,
                 .dy = &dy, .ri = &ri, .pre_next = ri.pNext, .layout = uber ? g_ub.layout : g_dr.layout,
                 .make = mods_make, .make_ctx = &mc, .have_only = have };
@@ -3614,7 +3849,11 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
             vr = VK_ERROR_INITIALIZATION_FAILED;    /* (no whole build at a draw) */
         } else if (!linked) {
             /* whole: every stage's module */
+#ifdef XBASED_DOZEN
+            const bool mv = mods_make(&mc, 0, &st[0]) == HLE_PB_OK, mf = mv && mods_make(&mc, 1, &st[fi]) == HLE_PB_OK;
+#else
             const bool mv = mods_make(&mc, 0, &st[0]) == HLE_PB_OK, mf = mv && mods_make(&mc, 1, &st[1]) == HLE_PB_OK;
+#endif
             hle_drvcrash_build_enter();
             vr = mv && mf ? T.vkCreateGraphicsPipelines(g_hvk.dev, hle_pcache_get(), 1, &gci, NULL, &p)
                           : VK_ERROR_INITIALIZATION_FAILED;
@@ -3630,6 +3869,11 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
     if (vm) {
         T.vkDestroyShaderModule(g_hvk.dev, vm, NULL);
     }
+#ifdef XBASED_DOZEN
+    if (mc.gm) {
+        T.vkDestroyShaderModule(g_hvk.dev, mc.gm, NULL);
+    }
+#endif
     if (fm) {
         T.vkDestroyShaderModule(g_hvk.dev, fm, NULL);
     }
@@ -3638,13 +3882,22 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
         return HLE_PB_COMPILE;          /* not logged: built now or by the workers */
     }
     hle_log("xbased-hle-pipe", "pipeline %016llx fvf=0x%x vsh=%016llx in=%x %s=%u %s in %.1f ms "
+#ifdef XBASED_DOZEN
+            "(spirv %.1f%s)%s%s%s",
+#else
             "(spirv %.1f%s)%s%s",
+#endif
             (unsigned long long)key_hash(k, g_key_bytes), k->vs.fvf, (unsigned long long)k->vsh,
             k->vk.in_mask, k->psh ? "combiners" : "stages",
             k->psh ? k->pk.count & 0xFF : k->ps.nstages, p ? "ok" : "FAILED",
             (g_get_monotonic_time() - t0) / 1000.0, (mc.us[0] + mc.us[1]) / 1000.0,
             parts_ms < 0 ? "" : parts_ms < 0.05 ? ", linked" : ", parts built",
+#ifdef XBASED_DOZEN
+            cache_only ? " from the cache" : t_ahead ? " ahead" : "", uber ? ", interpreters" : "",
+            gsrc ? ", point quads" : "");
+#else
             cache_only ? " from the cache" : t_ahead ? " ahead" : "", uber ? ", interpreters" : "");
+#endif
     if (!p) {
         if (tok && mc.vbad) {
             /* the program's tokens, for hle_vshgen (a broken translation) */
@@ -5872,6 +6125,11 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     if (dbgf & 32) {
         cull = 0;                       /* debug: culling off */
     }
+#ifdef XBASED_DOZEN
+    if (c->prim == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && g_hvk.caps.point_quads) {
+        cull = 0;                       /* points as squares (point_quads): none culled, as points */
+    }
+#endif
     const uint32_t cullv = cull == 0 ? VK_CULL_MODE_NONE :
                            cull == ff ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_BACK_BIT;
     const uint32_t ffv = ff == 0x901 ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
@@ -6043,7 +6301,12 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     /* the target's scale (point sizes, texel edges) and the scaled linear
      * surfaces' (stage_slot); antialiased: texel edges as they are (ff.h) */
     pc.flags |= MIN(rs, 255u) << 16 | MIN(g_hle_rscale, 255u) << 24 |
+#ifdef XBASED_DOZEN
+                (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u) |
+                (aax > 1.0f ? HLE_AA_X2_FLAG : 0u) | (aay > 1.0f ? HLE_AA_Y2_FLAG : 0u);
+#else
                 (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u);
+#endif
     if (!g_hvk.caps.bindless) {
         fixed_bind(cb, &pc);            /* the textures a set of the draw's own */
     }

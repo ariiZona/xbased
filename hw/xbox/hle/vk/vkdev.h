@@ -105,6 +105,12 @@ typedef struct HleCaps {
                                    hle_draw_loop_begin) */
     bool exec_props, aniso;
     bool host_query_reset, occl_precise;        /* visibility tests */
+#ifdef XBASED_DOZEN
+    bool large_points;          /* points wider than one pixel (Dozen, D3D12: none, a point sprite
+                                 * one pixel) */
+    bool point_quads;           /* no large points, a geometry stage: wider points drawn as
+                                   squares it makes (vk/draw.c point_quads) */
+#endif
     bool wide_lines;            /* enabled when present: lines as wide as the NV2A's
                                    SET_LINE_WIDTH */
     bool fill_lines;            /* fillModeNonSolid: SET_FRONT / BACK_POLYGON_MODE's

@@ -498,7 +498,12 @@ int hle_vk_init(void)
     need(c, v->qfam != UINT32_MAX, "graphics queue");
     c->wide_lines = q.features.wideLines;
     c->fill_lines = q.features.fillModeNonSolid;
+#ifdef XBASED_DOZEN
+    c->large_points = q.features.largePoints && !caps_off("lpoints");
+    c->point_quads = !c->large_points && q.features.geometryShader;
+#else
     need(c, q.features.largePoints, "largePoints");
+#endif
     c->depth_clamp = q.features.depthClamp;
     need(c, ok_tl, "timelineSemaphore");
     /* the bindless set: its arrays indexed nonuniformEXT, written while bound */
@@ -684,7 +689,12 @@ int hle_vk_init(void)
         .sType = q_pcc.sType, .pipelineCreationCacheControl = VK_TRUE };
     f.features.wideLines = c->wide_lines;
     f.features.fillModeNonSolid = c->fill_lines;
+#ifdef XBASED_DOZEN
+    f.features.largePoints = c->large_points;
+    f.features.geometryShader = c->point_quads;
+#else
     f.features.largePoints = VK_TRUE;
+#endif
     f.features.depthClamp = c->depth_clamp;
     f.features.shaderSampledImageArrayDynamicIndexing = !c->bindless;
     f.features.logicOp = q.features.logicOp;
@@ -726,6 +736,13 @@ int hle_vk_init(void)
             exts[nx++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
             if (c->bindless) exts[nx++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
             if (c->host_query_reset) exts[nx++] = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
+#ifdef XBASED_DOZEN
+        } else if (c->bindless && has_ext(ext, ne, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
+            /* named too where 1.2 has it: Dozen binds its descriptors from
+             * the heap (what the sets' unsized arrays need) only for the
+             * extension or 1.2's descriptorIndexing, not for f_di's parts */
+            exts[nx++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+#endif
         }
         if (c->sync2) exts[nx++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
         if (c->dyn_render) {
@@ -800,9 +817,16 @@ int hle_vk_init(void)
             c->local_read, c->fbfetch, c->fbloop, c->cache_control, c->swapchain, c->legacy_vattr);
     hle_log("xbased-hle-back", "vk: bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
             "x4444=%d d24s8=%d vk13=%d dyn_render=%d sync2=%d eds1=%d eds2=%d "
+#ifdef XBASED_DOZEN
+            "bindless=%d depth_clamp=%d large_points=%d point_quads=%d (0: the substitute runs)",
+            c->bc, c->vids, c->push, c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->vk13,
+            c->dyn_render, c->sync2, c->eds1, c->eds2, c->bindless, c->depth_clamp,
+            c->large_points, c->point_quads);
+#else
             "bindless=%d depth_clamp=%d (0: the substitute runs)", c->bc, c->vids, c->push,
             c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->vk13,
             c->dyn_render, c->sync2, c->eds1, c->eds2, c->bindless, c->depth_clamp);
+#endif
     hle_quirks_init(v->phys);           /* what this driver needs worked around */
     hle_drvcrash_init(v->phys);         /* pipelines that crashed it before (drvcrash.h) */
     return 0;

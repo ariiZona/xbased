@@ -12,6 +12,9 @@
  * DMA starting) go back to the interpreter word by word.
  */
 #include <cstddef>
+#ifdef XBASED_UWP
+#include "native/core/jit_mem.h"
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -197,6 +200,9 @@ struct Rec {
     DSPState *dsp = nullptr;
     uint8_t *buf = nullptr, *p = nullptr, *end = nullptr;
     size_t size = 0;
+#ifdef XBASED_UWP
+    NcJit jit {};                    /* buf's code (core/jit_mem.h: W^X on the Xbox) */
+#endif
     void *entry[8][DSP_PRAM_SIZE];   /* cold: A and B from memory (mode_of) */
     void *warm[8][DSP_PRAM_SIZE];    /* A and B in r12/r13 already */
     uint8_t la_cand[0x10000];
@@ -220,6 +226,9 @@ struct Rec {
     void reset();
     void scan();
     void *compile(uint32_t pc, int mode);
+#ifdef XBASED_UWP
+    void *compile_in(uint32_t pc, int mode);
+#endif
     bool clean() const;
 };
 
@@ -325,7 +334,15 @@ static void *h_link(Ctx *x, uint8_t *site)
     if (e && site) {
         dsp_core_t *c = &x->rec->dsp->core;
         void *w = x->rec->warm[mode_of(c)][c->pc];
+#ifdef XBASED_UWP
+        if (w) {
+            nc_jit_writable(&x->rec->jit, site, 4);
+            patch_rel32(site, w);
+            nc_jit_executable(&x->rec->jit);
+        }
+#else
         if (w) patch_rel32(site, w);
+#endif
     }
     return e;
 }
@@ -2611,11 +2628,15 @@ struct Gen {
 
 void *alloc_exec(size_t size)
 {
+#ifdef XBASED_UWP
+    return nc_jit_alloc(size);
+#else
 #ifdef _WIN32
     return VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #else
     void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? nullptr : p;
+#endif
 #endif
 }
 
@@ -2634,9 +2655,16 @@ bool Rec::init()
     init_tkinds();
     size = 8u << 20;
     buf = (uint8_t *)alloc_exec(size);
+#ifdef XBASED_UWP
+    if (!buf || !nc_jit_manage(&jit, buf, size)) {
+        return false;
+    }
+    nc_jit_writable(&jit, buf, 4096);
+#else
     if (!buf) {
         return false;
     }
+#endif
     end = buf + size;
     ctx.rec = this;
     ctx.patch_site = nullptr;
@@ -2665,6 +2693,9 @@ bool Rec::init()
         return false;
     }
     code_base = a.p + 16;
+#ifdef XBASED_UWP
+    nc_jit_executable(&jit);
+#endif
     reset();
     return true;
 }
@@ -2721,7 +2752,19 @@ static uint64_t compile_cap_ns()
     return (uint64_t)cap;
 }
 
+#ifdef XBASED_UWP
+/* (what it wrote executable before it runs) */
 void *Rec::compile(uint32_t pc0, int mode)
+{
+    void *e = compile_in(pc0, mode);
+    nc_jit_executable(&jit);
+    return e;
+}
+
+void *Rec::compile_in(uint32_t pc0, int mode)
+#else
+void *Rec::compile(uint32_t pc0, int mode)
+#endif
 {
     if (pc0 >= DSP_PRAM_SIZE) return nullptr;
     if (entry[mode][pc0]) return entry[mode][pc0];
@@ -2734,6 +2777,9 @@ void *Rec::compile(uint32_t pc0, int mode)
     if (end - p < 64 * 1024) {
         reset();
     }
+#ifdef XBASED_UWP
+    nc_jit_writable(&jit, p, std::min<size_t>((size_t)(end - p), 256u << 10));
+#endif
     const dsp_core_t *c = &dsp->core;
 
     /* the block: on to a branch, a DO end, or 64 instructions */
@@ -2959,6 +3005,9 @@ extern "C" void dsp_rec_destroy(DSPState *dsp)
     Rec *r = (Rec *)dsp->rec;
     if (!r) return;
     if (r->buf) free_exec(r->buf, r->size);
+#ifdef XBASED_UWP
+    nc_jit_forget(&r->jit);
+#endif
     delete r;
     dsp->rec = nullptr;
 }

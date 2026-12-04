@@ -223,6 +223,9 @@ static void part_prescan(void);
 
 void nc_io_set_hdd_root(const char *path)
 {
+#ifdef XBASED_UWP
+    nc_io_raw_forget();
+#endif
     snprintf(g_hdd_root, sizeof(g_hdd_root), "%s", path);
     part_prescan();
 }
@@ -1475,6 +1478,33 @@ static bool set_aside(const char *host, char *old_path, size_t len)
     return true;
 }
 
+#ifdef XBASED_UWP
+/* An overwritten file grown from empty over all its old contents: the side
+ * file is what it holds now, put back in its place rather than copied into
+ * it (GTA San Andreas grows its 682 MB cache file so at each start, 5.6 s of
+ * copying on the Xbox's USB drive). Not with another handle on the file or
+ * I/O of its in flight. */
+static bool regrow_whole(NcFile *nf, uint64_t to)
+{
+    const size_t i = (size_t)(nf - g_files);
+    if (nf->fd < 0 || to < nf->old_size || (i < MAX_FILES && g_file_jobs[i]) || file_other(nf, nf->host, false)) {
+        return false;
+    }
+    close(nf->fd);
+    const bool back = rename(nf->old_path, nf->host) == 0;
+    nf->fd = open(nf->host, O_RDWR | O_CLOEXEC);
+    if (!back) {
+        return false;       /* (the empty file kept: copied into instead) */
+    }
+    nf->old_path[0] = 0;
+    nf->old_size = 0;
+    if (nf->fd < 0 || ftruncate(nf->fd, (off_t)to) != 0) {
+        nc_log("xbased-native-io", "%s grown back over its old contents: %s", nf->path, strerror(errno));
+    }
+    return true;
+}
+
+#endif
 /* An overwritten file growing into [from, to): FATX shows what its clusters
  * held, the old contents (NcFile.old_path). */
 static void regrow(NcFile *nf, uint64_t from, uint64_t to)
@@ -1482,6 +1512,11 @@ static void regrow(NcFile *nf, uint64_t from, uint64_t to)
     if (!nf->old_path[0] || from >= nf->old_size) {
         return;
     }
+#ifdef XBASED_UWP
+    if (from == 0 && regrow_whole(nf, to)) {
+        return;
+    }
+#endif
     to = to < nf->old_size ? to : nf->old_size;
     const int old = open(nf->old_path, O_RDONLY | O_CLOEXEC);
     if (old < 0) {
@@ -1825,6 +1860,27 @@ static uint64_t file_size(const NcFile *nf)
  * each cache partition (its FATX superblock), kept in <hdd>/raw-partitionN.bin.
  * Past RAW_KEEP bytes they read as zeros and writes drop. */
 #define RAW_KEEP 0x80000u
+#ifdef XBASED_UWP
+#define RAW_FILES 8
+
+/* Each file opened once a run, kept open (a cache drive's format wrote it a
+ * sector at a time; on the Xbox each open of a file on the USB drive is a
+ * quarter second): the descriptor + 1, 0 none yet. */
+static int g_raw_fd[RAW_FILES];
+static pthread_mutex_t g_raw_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void nc_io_raw_forget(void)
+{
+    pthread_mutex_lock(&g_raw_mu);
+    for (int i = 0; i < RAW_FILES; i++) {
+        if (g_raw_fd[i]) {
+            close(g_raw_fd[i] - 1);
+            g_raw_fd[i] = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_raw_mu);
+}
+#endif
 
 static void raw_io(int part, uint64_t off, uint8_t *buf, uint32_t len, bool write)
 {
@@ -1832,6 +1888,23 @@ static void raw_io(int part, uint64_t off, uint8_t *buf, uint32_t len, bool writ
     if (!write) {
         memset(buf, 0, len);
     }
+#ifdef XBASED_UWP
+    if (!n || part < 0 || part >= RAW_FILES) {
+        return;
+    }
+    pthread_mutex_lock(&g_raw_mu);
+    int fd = g_raw_fd[part] - 1;
+    if (fd < 0) {
+        /* (a read makes no file: one not there reads as zeros) */
+        char p[320];
+        snprintf(p, sizeof(p), "%s/raw-partition%d.bin", g_hdd_root, part);
+        fd = open(p, write ? O_RDWR | O_CREAT | O_CLOEXEC : O_RDWR | O_CLOEXEC, 0664);
+        if (fd < 0) {
+            pthread_mutex_unlock(&g_raw_mu);
+            return;
+        }
+        g_raw_fd[part] = fd + 1;
+#else
     if (!n) {
         return;
     }
@@ -1840,12 +1913,17 @@ static void raw_io(int part, uint64_t off, uint8_t *buf, uint32_t len, bool writ
     const int fd = open(p, write ? O_RDWR | O_CREAT | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0664);
     if (fd < 0) {
         return;
+#endif
     }
     if (write ? pwrite(fd, buf, n, (off_t)off) != (ssize_t)n : pread(fd, buf, n, (off_t)off) < 0) {
         nc_log("xbased-native-io", "raw partition%d %s +%llx: %s", part, write ? "write" : "read",
                (unsigned long long)off, strerror(errno));
     }
+#ifdef XBASED_UWP
+    pthread_mutex_unlock(&g_raw_mu);
+#else
     close(fd);
+#endif
 }
 
 /* ExReadWriteRefurbInfo(RefurbInfo, ValueLength, DoWrite): XBOX_REFURB_INFO
@@ -2864,8 +2942,18 @@ static uint32_t volume_info(NcKernel *k, const NcFile *nf, uint32_t cls, uint32_
             spu = 1;
             bps = 2048;
         } else {
+#ifdef XBASED_UWP
+            /* the host drive's free space caps the partition's; a drive
+             * that won't say caps nothing: GTA San Andreas, told 0 on the
+             * USB drive, saved nothing */
+            struct statvfs vfs;
+            const char *root = g_hdd_root;
+            const bool known = statvfs(root, &vfs) == 0;
+            uint64_t freeb = known ? (uint64_t)vfs.f_bavail * vfs.f_frsize : UINT64_MAX;
+#else
             struct statvfs vfs;
             uint64_t freeb = statvfs(g_hdd_root, &vfs) == 0 ? (uint64_t)vfs.f_bavail * vfs.f_frsize : 0;
+#endif
             const int part = nf->partition >= 1 && nf->partition <= 5 ? nf->partition : 1;
             spu = cluster_sectors(part);
             bps = 512;

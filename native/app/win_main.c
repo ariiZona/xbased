@@ -63,6 +63,10 @@
 #include "hw/xbox/hle/vk/window.h"
 
 #include <SDL3/SDL.h>
+#ifdef XBASED_UWP
+#define SDL_MAIN_HANDLED 1  /* the entry's ours (main, below): the next run's note before SDL */
+#include "native/compat/uwp/uwp.h"
+#endif
 #include <SDL3/SDL_main.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -324,7 +328,7 @@ static void *g_hand_to;
 
 static void give_foreground(bool to_dash)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
     AllowSetForegroundWindow(ASFW_ANY);
     const char *e = to_dash && !g_hand_to ? getenv("XBASED_DASH_HWND") : NULL;
     HWND h = !to_dash ? NULL : g_hand_to ? (HWND)g_hand_to : e ? (HWND)(uintptr_t)strtoull(e, NULL, 16) : NULL;
@@ -390,10 +394,28 @@ static void pause_core(bool on)
 
 static void saves_finish(void);
 
+#ifdef XBASED_UWP
+/* The Xbox: the app closed by the console (its menu's Quit): no dashboard
+ * after (exit_now) */
+static bool g_uwp_closed;
+#endif
+
 static _Noreturn void exit_now(int code)
 {
     saves_finish();         /* a savestate being written: whole first */
     paused_note();
+#ifdef XBASED_UWP
+    dash_save_wait();       /* the settings the in-game menu saved: written */
+    /* one process for all (uwp.h): back to the dashboard is the app started
+     * again with no game; closed (the console's Quit, xbased's Quit), the
+     * session's note kept for the dashboard's next start (its time played) */
+    fflush(NULL);
+    if (!g_uwp_closed && code != DASH_EXIT_CLOSE && !(code & 0x40000000)) {
+        uwp_restart(0, NULL);
+    }
+    uwp_note_next(0, NULL, 30 * 24 * 3600);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+#endif
     const bool closing = g_frame && !(code & 0x40000000) && !g_frame_keep;
     if (closing) {
         nc_frame_close(g_frame, g_hand_to);    /* the session's end: the frame hands the screen back to the dashboard */
@@ -451,7 +473,36 @@ static void run_again(const char *extra, bool hold)
         n += snprintf(cmd + n, sizeof(cmd) - (size_t)n, " \"%s\"", extra);
     }
     nc_log("xbased-app", "running again: %s", cmd);
-#ifdef _WIN32
+#if defined(XBASED_UWP)
+    {
+        /* the app started again with these (uwp.h) */
+        SetEnvironmentVariableA("XBASED_HOLD", hold_path[0] ? hold_path : NULL);
+        const char *av[MAX_ARGS + 4];
+        int k = 0;
+        av[k++] = g_disc[0] ? g_disc : "none";
+        for (int i = 0; i < g_ncmdline && k < MAX_ARGS; i++) {
+            const char *a = g_cmdline[i];
+            if (extra && !strncmp(a, extra, name_len) && (a[name_len] == '=' || a[name_len] == 0)) {
+                continue;
+            }
+            if (!a[0] || !strcmp(a, "relaunch") || !strncmp(a, "loadstate=", 10)) {
+                continue;
+            }
+            av[k++] = a;
+        }
+        if (extra) {
+            av[k++] = extra;
+        }
+        saves_finish();
+        paused_note();
+        dash_save_wait();
+        uwp_restart(k, av);
+        /* (refused: the note kept for the app's next start) */
+        nc_log("xbased-app", "the app couldn't start again: it closes, the run left for its next start");
+        fflush(NULL);
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+#elif defined(_WIN32)
     SetEnvironmentVariableA("XBASED_HOLD", hold_path[0] ? hold_path : NULL);
     char ev_name[96];
     snprintf(ev_name, sizeof(ev_name), "Local\\xbased-ready-%lu-%llu", (unsigned long)GetCurrentProcessId(),
@@ -1109,6 +1160,9 @@ static void frame_mouse_pump(void)
  * all) or clicks, hidden again after 3 still seconds, as the dashboard's */
 static double g_play_ptr_at;    /* when it showed; 0 hidden */
 static float g_play_moved;
+#ifdef XBASED_UWP
+static SDL_Window *g_play_win;   /* the game's (ptr_hide) */
+#endif
 
 static void play_pointer(float moved)
 {
@@ -1129,7 +1183,11 @@ static void play_pointer(float moved)
 static void play_pointer_tick(void)
 {
     if (g_play_ptr_at > 0 && SDL_GetTicks() / 1000.0 - g_play_ptr_at > 3) {
+#ifdef XBASED_UWP
+        ptr_hide(g_play_win);
+#else
         SDL_HideCursor();
+#endif
         g_play_ptr_at = 0;
         g_play_moved = 0;
     }
@@ -1137,7 +1195,11 @@ static void play_pointer_tick(void)
 
 static void play_pointer_off(void)
 {
+#ifdef XBASED_UWP
+    ptr_hide(g_play_win);
+#else
     SDL_HideCursor();
+#endif
     g_play_ptr_at = 0;
     g_play_moved = 0;
 }
@@ -1515,6 +1577,9 @@ static void live_cfg(const struct Config *global, const struct Config *game)
  * the command line) has none. */
 static bool dash_waiting(void)
 {
+#ifdef XBASED_UWP
+    return true;    /* the dashboard comes back as the app starts again (exit_now) */
+#endif
     const char *e = getenv("XBASED_DASH_PID");
     const unsigned long pid = e && e[0] ? strtoul(e, NULL, 10) : 0;
     if (!pid) {
@@ -1533,7 +1598,7 @@ static bool dash_waiting(void)
 #endif
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
 typedef struct {
     DWORD pid;
     HWND h;
@@ -1571,7 +1636,9 @@ static void start_dashboard(void)
 #endif
     }
     nc_log("xbased-app", "started on its own, no dashboard waits for it: one started to go back to");
-#ifdef _WIN32
+#if defined(XBASED_UWP)
+    /* (exit_now starts the app again as the dashboard) */
+#elif defined(_WIN32)
     char exe[MAX_PATH], cmd[MAX_PATH + 4];
     GetModuleFileNameA(NULL, exe, sizeof(exe));
     snprintf(cmd, sizeof(cmd), "\"%s\"", exe);
@@ -1810,11 +1877,12 @@ static void state_request_poll(void)
 
 /* xbased.log beside the executable: a run the process started again (a
  * title's relaunch, a state loaded) goes on in the same log. */
+
 static void log_setup(bool console, bool again)
 {
     char path[MAX_PATH + 16];
     snprintf(path, sizeof(path), "%sxbased.log", g_data_dir);
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
     if (console && AllocConsole()) {
         freopen("CONOUT$", "w", stdout);
         freopen("CONOUT$", "w", stderr);
@@ -1951,7 +2019,7 @@ static void mods_released(void)
  * when Alt+Tab takes the frame away), else as SDL tracked them. */
 static SDL_Keymod mods_held(SDL_Keymod m)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
     m &= ~(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT);
     m |= (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? SDL_KMOD_LCTRL : 0;
     m |= (GetAsyncKeyState(VK_MENU) & 0x8000) ? SDL_KMOD_LALT : 0;
@@ -2163,9 +2231,42 @@ static bool short_options(int *argc, char **argv)
     return true;
 }
 
+#ifdef XBASED_UWP
+/* The Xbox's entry: the run the one before left (uwp.h), the guest's
+ * addresses held for a game's before anything else (SDL, the app's
+ * window), then SDL runs the app (a CoreWindow) and calls xb_main. */
+static int xb_main(int argc, char *argv[]);
+static int g_uwp_argc;
+static char **g_uwp_argv;
+
+static int SDLCALL uwp_app_main(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    uwp_app_started();
+    return xb_main(g_uwp_argc, g_uwp_argv);
+}
+
 int main(int argc, char *argv[])
 {
-#ifdef _WIN32
+    char **next = NULL;
+    const int n = uwp_next_run(argc > 0 ? argv[0] : "xbased", &next);
+    /* (a start from the console's menu: no arguments of ours, only the
+     * app's activation, -ServerName:App.AppX...mca, no disc) */
+    g_uwp_argc = n > 0 ? n : argc > 1 ? 1 : argc;
+    g_uwp_argv = n > 0 ? next : argv;
+    if (g_uwp_argc > 1 && strcmp(g_uwp_argv[1], "none") && !strchr(g_uwp_argv[1], '=')) {
+        nc_vm_reserve_early();
+    }
+    return SDL_RunApp(g_uwp_argc, g_uwp_argv, uwp_app_main, NULL);
+}
+
+static int xb_main(int argc, char *argv[])
+#else
+int main(int argc, char *argv[])
+#endif
+{
+#if defined(_WIN32) && !defined(XBASED_UWP)
     if (argc > 1 && !strcmp(argv[1], "frame")) {
         return nc_frame_main(argc, argv);      /* the game's frame (win_frame.h) */
     }
@@ -2229,6 +2330,11 @@ int main(int argc, char *argv[])
     nc_win_mods_cleanup(g_exe_dir);     /* what an update took away (win_mods.h) */
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#ifdef XBASED_UWP
+    /* SDL3-uwp's one joystick driver, Windows.Gaming.Input: off unless asked
+     * (no controller worked on the console) */
+    SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
+#endif
 #ifdef _WIN32
     /* SDL's own PS3 drivers, off on Windows unless asked: the DualShock 3
      * through Sony's driver (sixaxis.sys) or DsHidMini, its buttons'
@@ -2245,6 +2351,16 @@ int main(int argc, char *argv[])
         fatal_box("xbased", SDL_GetError());
         return 1;
     }
+#ifdef XBASED_UWP
+    /* the app's activation comes as an event: SDL activates its CoreWindow
+     * (the console's splash screen goes) only as events are taken. Taken
+     * here, before anything waits (the dashboard's sound device opening
+     * waited for good with the splash screen up). */
+    for (int i = 0; i < 20; i++) {
+        SDL_PumpEvents();
+        SDL_Delay(5);
+    }
+#endif
     {
         char db[MAX_PATH + 32];
         snprintf(db, sizeof(db), "%sgamecontrollerdb.txt", g_exe_dir);
@@ -2274,6 +2390,15 @@ int main(int argc, char *argv[])
             char exe[MAX_PATH];
             GetModuleFileNameA(NULL, exe, sizeof(exe));
             const int r = dash_run(dw, exe);
+#ifdef XBASED_UWP
+            /* the Xbox: xbased's Exit closes the app now, SDL left as it is
+             * (the window's end, SDL_Quit and the return after them left the
+             * process waiting behind a black screen) */
+            fflush(NULL);
+            uwp_note_clear();
+            uwp_exit();
+            TerminateProcess(GetCurrentProcess(), (UINT)r);
+#endif
             SDL_DestroyWindow(dw);
             SDL_Quit();
             return r;
@@ -2514,9 +2639,20 @@ int main(int argc, char *argv[])
         SDL_ShowWindow(win);
     }
     ptr_install(win);   /* xbased's pointer (pointer.h) */
+#ifdef XBASED_UWP
+    g_play_win = win;
+    ptr_hide(win);      /* the game doesn't use the mouse; it shows as the mouse moves (play_pointer) */
+    SDL_PropertiesID props = SDL_GetWindowProperties(win);
+#ifdef XBASED_UWP
+    g_nw.hwnd = uwp_core_window(win);   /* Dozen's surface takes the CoreWindow (vk/swapchain.c) */
+#else
+    g_nw.hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+#endif
+#else
     SDL_HideCursor();   /* the game doesn't use the mouse; it shows as the mouse moves (play_pointer) */
     SDL_PropertiesID props = SDL_GetWindowProperties(win);
     g_nw.hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+#endif
     g_nw.hinstance = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL);
     g_nw.sdl_window = win;
     int pw = 0, ph = 0;
@@ -2589,6 +2725,9 @@ int main(int argc, char *argv[])
             switch (ev.type) {
             case SDL_EVENT_QUIT:
                 quit = true;
+#ifdef XBASED_UWP
+                g_uwp_closed = true;    /* the console closed the app */
+#endif
                 break;
             case SDL_EVENT_KEY_DOWN: {
                 if (ev.key.repeat) {
@@ -2802,7 +2941,7 @@ int main(int argc, char *argv[])
         if (minimized || g_nw.width <= 0 || !nc_present_frame(&g_nw)) {
             SDL_Delay(8); /* nothing to wait for the display on */
         }
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
         if (g_frame && !IsWindow((HWND)g_frame)) {
             /* the frame's window went (its process fell), this run's with it:
              * not left running unseen, back to the dashboard */

@@ -3,6 +3,68 @@
  */
 #include "native/app/win_frame.h"
 
+#ifdef XBASED_UWP
+/* The Xbox (UWP): the app's one window is the frame. No frame process: the
+ * run presents to its own window, which a relaunch or a state loaded starts
+ * again with the app (compat/uwp). */
+int nc_frame_main(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    return 1;
+}
+
+void *nc_frame_get(const char *title, bool fullscreen, bool fs60)
+{
+    (void)title;
+    (void)fullscreen;
+    (void)fs60;
+    return NULL;
+}
+
+void nc_frame_adopt(void *frame, struct SDL_Window *child, const char *title, bool hidden)
+{
+    (void)frame;
+    (void)child;
+    (void)title;
+    (void)hidden;
+}
+
+void nc_frame_fill(void *frame, struct SDL_Window *child)
+{
+    (void)frame;
+    (void)child;
+}
+
+const char *nc_frame_token(void)
+{
+    return NULL;
+}
+
+void nc_frame_raise(void *frame, struct SDL_Window *child)
+{
+    (void)frame;
+    (void)child;
+}
+
+void nc_frame_toggle_fullscreen(void *frame)
+{
+    (void)frame;
+}
+
+bool nc_frame_minimized(void *frame)
+{
+    (void)frame;
+    return false;
+}
+
+void nc_frame_close(void *frame, void *to)
+{
+    (void)frame;
+    (void)to;
+}
+#else
+
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2061,3 +2123,4 @@ void nc_frame_close(void *frame, void *to)
 }
 
 #endif
+#endif /* XBASED_UWP */

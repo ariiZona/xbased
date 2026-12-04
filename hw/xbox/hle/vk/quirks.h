@@ -33,6 +33,27 @@ enum {
      * binding's vertices are copied to the arena with each attribute moved to
      * an offset its components divide (pb/pbdraw.c). */
     HLE_QUIRK_VB_ALIGN = 1u << 2,
+#ifdef XBASED_DOZEN
+    /* The same with every attribute at an offset 4 divides (D3D12 under
+     * Mesa's Dozen, the Xbox build's Vulkan: the console's driver refuses an
+     * input element at another offset, and its vertex fetch drops the low
+     * bits of an address, so moving the binding instead reads garbage). */
+    HLE_QUIRK_VB_ALIGN4 = 1u << 3,
+    /* Triangle fans (and polygons) drawn as triangle lists, the indices
+     * made here (pb/pbres.c): D3D12 draws fans only with
+     * options15.TriangleFanSupported, which the Xbox's driver doesn't give,
+     * and Dozen then rewrites each fan draw's indices with a compute shader
+     * of its own and a barrier around it (Sniper Elite's title screen, its
+     * ~700 draws a frame mostly fans, at 7 fps instead of 30). */
+    HLE_QUIRK_FAN_LISTS = 1u << 4,
+    /* Textures laid out in the arena as D3D12 copies them in one go: each
+     * level at a 512-byte boundary, its rows 256 bytes apart rounded up
+     * (pb/pbres.c, HleCmdTex.row_align). Without
+     * options13.UnrestrictedBufferTextureCopyPitchSupported, which the
+     * Xbox's driver doesn't give, Dozen copies any other layout a row at a
+     * time (SNK vs. Capcom's sprites in a fight: 38 fps instead of 58). */
+    HLE_QUIRK_COPY_ALIGN = 1u << 5,
+#endif
 };
 
 extern uint32_t g_hle_quirks;

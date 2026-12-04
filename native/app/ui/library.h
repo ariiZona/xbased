@@ -16,6 +16,10 @@ typedef struct LibGame {
     XdGame g;               /* g.title: the name shown (the user's, if renamed) */
     UiTex *icon_tex, *cover_tex;
     bool cover_tried;       /* its file looked for */
+#ifdef XBASED_UWP
+    bool icon_tried;        /* the same, its icon */
+    unsigned pic_asked[2];  /* library.c's: the last read asked for (icon, cover) */
+#endif
     int64_t mtime;
     char orig[128];         /* renamed: the disc's own name; "" otherwise */
     bool hidden;            /* hidden from the Games screen (lib_show_hidden) */
@@ -28,6 +32,9 @@ typedef struct LibGame {
     bool gone, dup;
     bool replaced;          /* its file changed: another entry has it now */
     bool fetch_tried;       /* box art looked for online this run */
+#ifdef XBASED_UWP
+    bool fetch_if_none;     /* queued by lib_fetch_all_covers: fetched only if there's no cover yet */
+#endif
     unsigned seen;          /* the scan pass that found it last */
 } LibGame;
 
@@ -88,6 +95,11 @@ void lib_set_favorite(LibGame *g, bool fav);
 void lib_set_played(LibGame *g);
 /* A session of g's ended after seconds of play: its time played grows. */
 void lib_add_playtime(LibGame *g, int64_t seconds);
+#ifdef XBASED_UWP
+/* the Xbox: the user's changes (names, hidden, favorites, time played)
+ * written, as they are on a thread of their own there */
+void lib_save_wait(void);
+#endif
 /* When the game played last was played (time_t), 0 none: the Games screen
  * marks that game. */
 int64_t lib_last_played_time(void);

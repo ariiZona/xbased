@@ -27,6 +27,9 @@
 #endif
 
 #include "xbased_version.h"         /* XBASED_VERSION (cmake/app_win.cmake) */
+#ifdef XBASED_UWP
+#include "native/compat/uwp/uwp.h"
+#endif
 
 Dash D;
 static SDL_Window *g_win;
@@ -307,6 +310,22 @@ static void draw_toast(void)
     }
 }
 
+#ifdef XBASED_UWP
+/* the clock's left end this frame (draw_header), 0 if no screen drew one */
+static float g_clock_left;
+
+/* While the library is read: the games so far, in a corner, on every
+ * screen; what's there can be played meanwhile. Beside the clock where a
+ * screen has one: under it is the day (the Xbox's scan through the USB
+ * drive's broker is long enough to be seen there). */
+static void draw_scan_badge(void)
+{
+    const float W = ui_w(), h = 28, y = g_clock_left > 0 ? 30 : 78;
+    char t[96];
+    snprintf(t, sizeof(t), T(S_LOADING_GAMES), lib_count());
+    const float tw = ui_text_width(t, 18, UI_FONT_REGULAR), w = tw + 58;
+    const float x = (g_clock_left > 0 ? g_clock_left - 24 : W - 60) - w;
+#else
 /* While the library is read: the games so far, in a corner (under the
  * clock), on every screen; what's there can be played meanwhile. */
 static void draw_scan_badge(void)
@@ -315,6 +334,7 @@ static void draw_scan_badge(void)
     char t[96];
     snprintf(t, sizeof(t), T(S_LOADING_GAMES), lib_count());
     const float tw = ui_text_width(t, 18, UI_FONT_REGULAR), w = tw + 58, x = W - 60 - w;
+#endif
     ui_round(x, y, w, h, h / 2, (UiColor){0x10, 0x30, 0x08, 0xE0});
     ui_round_outline(x, y, w, h, h / 2, 1, UI_GREEN_DIM);
     /* an orbit turning, as the menu's orb's: it's working */
@@ -342,8 +362,124 @@ void dash_choose(const char *q, const char *const *choices, int n, void (*on_cho
 }
 
 
+#ifdef XBASED_UWP
+/* The Xbox: the settings written on a thread of their own, from copies, in
+ * the order saved (a file on the USB drive is the broker's quarter second a
+ * step and a save is several: it stood the menu still for a second and
+ * more). dash_save_wait waits for them before the app ends or restarts. */
+typedef struct SaveJob {
+    struct SaveJob *next;
+    Config *global, *game;  /* game: NULL none */
+    char gone[1024];        /* a game's file taken away ("" none) */
+    bool sync;              /* cc_sync after */
+} SaveJob;
+
+static struct {
+    SDL_Mutex *mu;
+    SDL_Condition *cv;
+    SDL_Thread *th;
+    SaveJob *head, *tail;
+    bool busy;
+} SV;
+
+static int save_thread(void *arg)
+{
+    (void)arg;
+    SDL_LockMutex(SV.mu);
+    for (;;) {
+        while (!SV.head) {
+            SDL_WaitCondition(SV.cv, SV.mu);
+        }
+        SaveJob *j = SV.head;
+        SV.head = j->next;
+        if (!SV.head) {
+            SV.tail = NULL;
+        }
+        SV.busy = true;
+        SDL_UnlockMutex(SV.mu);
+        cfg_save(j->global);
+        if (j->sync) {
+            cc_sync(j->global);
+        }
+        if (j->game) {
+            cfg_save(j->game);
+        }
+        if (j->gone[0]) {
+            remove(j->gone);
+        }
+        free(j->global);
+        free(j->game);
+        free(j);
+        SDL_LockMutex(SV.mu);
+        SV.busy = false;
+        SDL_BroadcastCondition(SV.cv);
+    }
+    return 0;
+}
+
+static bool save_behind(void)
+{
+    if (!SV.th) {
+        SV.mu = SV.mu ? SV.mu : SDL_CreateMutex();
+        SV.cv = SV.cv ? SV.cv : SDL_CreateCondition();
+        SV.th = SV.mu && SV.cv ? SDL_CreateThread(save_thread, "dash.save", NULL) : NULL;
+    }
+    if (!SV.th) {
+        return false;
+    }
+    SaveJob *j = calloc(1, sizeof(*j));
+    Config *g = j ? malloc(sizeof(*g)) : NULL;
+    const bool game = D.cur && D.game.path[0] && D.game.n;
+    Config *gm = game && g ? malloc(sizeof(*gm)) : NULL;
+    if (!j || !g || (game && !gm)) {
+        free(j);
+        free(g);
+        free(gm);
+        return false;
+    }
+    *g = D.global;
+    if (gm) {
+        *gm = D.game;
+    }
+    j->global = g;
+    j->game = gm;
+    if (D.cur && D.game.path[0] && !D.game.n) {
+        snprintf(j->gone, sizeof(j->gone), "%s", D.game.path);
+    }
+    j->sync = !g_game_running;
+    SDL_LockMutex(SV.mu);
+    if (SV.tail) {
+        SV.tail->next = j;
+    } else {
+        SV.head = j;
+    }
+    SV.tail = j;
+    SDL_SignalCondition(SV.cv);
+    SDL_UnlockMutex(SV.mu);
+    return true;
+}
+
+void dash_save_wait(void)
+{
+    lib_save_wait();        /* custom.txt's too */
+    if (!SV.th) {
+        return;
+    }
+    SDL_LockMutex(SV.mu);
+    while (SV.head || SV.busy) {
+        SDL_WaitCondition(SV.cv, SV.mu);
+    }
+    SDL_UnlockMutex(SV.mu);
+}
+#endif
+
 void dash_save_cfg(void)
 {
+#ifdef XBASED_UWP
+    if (save_behind()) {
+        return;
+    }
+#endif
     cfg_save(&D.global);
     if (!g_game_running) {
         cc_sync(&D.global); /* the console's language and video flags: the EEPROM's too */
@@ -397,7 +533,11 @@ static void cursor(bool show)
         }
         g_cursor_at = ui_time();
     } else if (g_cursor_at > 0) {
+#ifdef XBASED_UWP
+        ptr_hide(g_win);
+#else
         SDL_HideCursor();
+#endif
         g_cursor_at = 0;
     }
 }
@@ -429,6 +569,15 @@ static void poll_input(void)
 {
     static float ax[2];
     In *in = &D.in;
+#ifdef XBASED_UWP
+    /* the Xbox: its controller's buttons in the hints until a keyboard is
+     * used (no press yet showed Enter and Esc on a console) */
+    static bool s_pad_first = true;
+    if (s_pad_first) {
+        s_pad_first = false;
+        in->pad = true;
+    }
+#endif
     const bool pad = in->pad;
     memset(in, 0, sizeof(*in));
     in->pad = pad;
@@ -450,11 +599,17 @@ static void poll_input(void)
             SDL_SetModState(SDL_GetModState() & ~(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI));
             break;
         case SDL_EVENT_KEY_DOWN: {
+#ifdef XBASED_UWP
+            if (e.key.key != SDLK_UNKNOWN) {
+                in->pad = false;
+            }
+#else
             in->pad = false;
+#endif
             cursor(false);
             in->key = e.key.key;
             in->mod = e.key.mod;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
             /* Ctrl, Alt and Shift as held now: Alt+Tab's Alt let go in another
              * window still read as held (#276) */
             in->mod &= ~(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT);
@@ -832,6 +987,12 @@ static void auto_poll(void)
         } else if (!strcmp(line, "quit")) {
             D.quit = true;
         }
+#ifdef XBASED_UWP
+        if (in->up || in->down || in->left || in->right || in->ok || in->back || in->x || in->y || in->lb ||
+            in->rb) {
+            break;      /* a press a poll: several read at once were one */
+        }
+#endif
     }
     fclose(f);
 }
@@ -986,6 +1147,9 @@ void draw_header(const char *title, const char *sub)
     /* the time, its colon breathing with the seconds, the day under it */
     char hm[16];
     snprintf(hm, sizeof(hm), "%s", dash_hm(tmv.tm_hour, tmv.tm_min));
+#ifdef XBASED_UWP
+    g_clock_left = W - 60 - ui_text_width(hm, 30, UI_FONT_BOLD);
+#endif
     char *colon = strchr(hm, ':');
     if (colon) {
         *colon = 0;
@@ -1708,7 +1872,11 @@ void game_cfg_path(const LibGame *g, char *out, size_t n)
 {
     char d[1100];
     snprintf(d, sizeof(d), "%sgames", cfg_data_dir());
+#ifdef XBASED_UWP
+    cfg_make_dir(d);
+#else
     SDL_CreateDirectory(d);
+#endif
     snprintf(out, n, "%s/%s.ini", d, g->g.key);
 }
 
@@ -1816,6 +1984,26 @@ static void go_spawn(void)
         setenv("XBASED_DASH_PID", pid, 1);
 #endif
     }
+#ifdef XBASED_UWP
+    {
+        /* the Xbox: the game is this app started again with it (uwp.h);
+         * the session (the game, when it started) goes with it, for the
+         * dashboard's next start to count its time played (uwp_session) */
+        char t0[32];
+        snprintf(t0, sizeof(t0), "%lld", (long long)time(NULL));
+        SetEnvironmentVariableA("XBASED_SESSION_GAME", g_go.game[0] ? g_go.game : NULL);
+        SetEnvironmentVariableA("XBASED_SESSION_T0", g_go.game[0] ? t0 : NULL);
+        dash_save_wait();       /* the settings written before the app starts again */
+        const char *av[2] = {g_go.path, g_go.has_extra ? g_go.extra : NULL};
+        uwp_restart(g_go.has_extra ? 2 : 1, av);
+        uwp_note_clear();       /* refused: no game at the next start */
+        SetEnvironmentVariableA("XBASED_SESSION_GAME", NULL);
+        SetEnvironmentVariableA("XBASED_SESSION_T0", NULL);
+        dash_toast("The game couldn't start (the console didn't restart the app)");
+        g_go.back = ui_time();
+        return;
+    }
+#else
 #ifdef _WIN32
     {   /* the game gives this window the foreground as it quits (win_main.c give_foreground) */
         char hv[32];
@@ -1854,6 +2042,7 @@ static void go_spawn(void)
     }
     /* shown until the game's window takes the screen (no desktop between) */
     g_hide_at = ui_time() + 8.0;
+#endif
 }
 
 /* The hard disk's folder: the setting's, else hdd beside the settings */
@@ -1903,6 +2092,35 @@ static void soundtracks_notice(void)
 
 /* The Xbox dashboard (its Xbox Live account pages, Insignia's sign-up) from
  * the hard disk's C: drive, the tray empty: win_main's "none dash". */
+#ifdef XBASED_UWP
+static void xbox_dashboard_path(char *p, size_t n)
+{
+    const char *hdd = cfg_get(&D.global, "hdd");
+    if (hdd && hdd[0]) {
+        snprintf(p, n, "%s/Partition2/xboxdash.xbe", hdd);
+    } else {
+        snprintf(p, n, "%shdd/Partition2/xboxdash.xbe", cfg_data_dir());
+    }
+}
+
+bool dash_xbox_dashboard_installed(void)
+{
+    char p[1400];
+    xbox_dashboard_path(p, sizeof(p));
+    return SDL_GetPathInfo(p, NULL);
+}
+
+#ifdef XBASED_UWP
+/* a path looked at on a thread of its own (p allocated): its folder's listing
+ * is there before the screen asks (Settings asks for the dashboard each frame) */
+static int look_behind(void *p)
+{
+    SDL_GetPathInfo(p, NULL);
+    SDL_free(p);
+    return 0;
+}
+#endif
+#else
 bool dash_xbox_dashboard_installed(void)
 {
     const char *hdd = cfg_get(&D.global, "hdd");
@@ -1914,6 +2132,7 @@ bool dash_xbox_dashboard_installed(void)
     }
     return SDL_GetPathInfo(p, NULL);
 }
+#endif
 
 void dash_open_xbox_dashboard(void)
 {
@@ -1974,6 +2193,56 @@ static bool follow(DWORD code)
     }
     g_follow = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, code & 0x3FFFFFFFu);
     return g_follow != NULL;
+}
+#endif
+
+#ifdef XBASED_UWP
+static int64_t g_last_played;   /* (below) */
+
+/* The Xbox: the session the game's runs ended (their note's XBASED_SESSION_
+ * variables, dash.c go_spawn): its time played, minus its time paused, added
+ * once the library has its game (the scan may find it after the start) */
+static struct {
+    char game[1024];
+    int64_t secs;
+    bool on;
+} g_uwp_session;
+
+static void uwp_session_start(void)
+{
+    const char *g = getenv("XBASED_SESSION_GAME"), *t = getenv("XBASED_SESSION_T0");
+    if (g && g[0] && t && t[0]) {
+        const int64_t secs = (int64_t)time(NULL) - strtoll(t, NULL, 10);
+        const uint64_t paused = session_paused_ms() / 1000;
+        snprintf(g_uwp_session.game, sizeof(g_uwp_session.game), "%s", g);
+        g_uwp_session.secs = secs > (int64_t)paused ? secs - (int64_t)paused : 0;
+        g_uwp_session.on = secs > 0 && secs < 7 * 24 * 3600;
+    }
+    static const char *const k_session[] = {"XBASED_SESSION_GAME", "XBASED_SESSION_T0", "XBASED_PAUSED_FILE",
+                                            "XBASED_HOLD", "XBASED_DASH_PID"};
+    for (unsigned i = 0; i < sizeof(k_session) / sizeof(k_session[0]); i++) {
+        SetEnvironmentVariableA(k_session[i], NULL);
+    }
+}
+
+static void uwp_session_poll(bool scanning)
+{
+    if (!g_uwp_session.on) {
+        return;
+    }
+    const int n = lib_count();
+    for (int i = 0; i < n; i++) {
+        LibGame *g = lib_get(i);
+        if (g && !strcmp(g->g.path, g_uwp_session.game)) {
+            lib_add_playtime(g, g_uwp_session.secs);
+            g_uwp_session.on = false;
+            g_last_played = lib_last_played_time();
+            return;
+        }
+    }
+    if (!scanning) {
+        g_uwp_session.on = false;   /* not in the library (gone meanwhile) */
+    }
 }
 #endif
 
@@ -2769,6 +3038,14 @@ static void scr_game(void)
     LibGame *g = D.cur;
     const float W = ui_w(), H = ui_h();
     draw_header(g->g.title, NULL);
+#ifdef XBASED_UWP
+    /* its name typed into: the keyboard's panel takes the input */
+    const bool was_editing = D.edit_key != NULL;
+    In osk = D.in;
+    if (was_editing) {
+        dash_text_take(&osk);
+    }
+#endif
     const float ch = H - 300, cw = ch * 0.7f;
     draw_card(g, 70, 150, cw, ch, false, ease(D.anim * 4));
     /* the facts under the cover */
@@ -2833,12 +3110,14 @@ static void scr_game(void)
         dash_toast(T(g->fav ? S_FAV_ADDED : S_FAV_REMOVED));
     }
     rename_row(&l, g);
-    if (list_row(&l, T(S_SHORTCUT), NULL, NULL)) {
+#ifndef XBASED_UWP
+    if (list_row(&l, T(S_SHORTCUT), NULL, NULL)) {      /* (the Xbox has no desktop) */
         char png[1200], ico[1200], where[1200];
         const bool icon = lib_icon_files(g, png, sizeof(png), ico, sizeof(ico));
         dash_toast(sc_make(g->g.title, g->g.path, icon ? png : NULL, icon ? ico : NULL, where, sizeof(where))
                        ? T(S_SHORTCUT_DONE) : T(S_SHORTCUT_FAIL));
     }
+#endif
     if (list_row(&l, T(g->hidden ? S_UNHIDE_GAME : S_HIDE_GAME), NULL, NULL)) {
         lib_set_hidden(g, !g->hidden);
         dash_toast(T(g->hidden ? S_GAME_HIDDEN : S_GAME_SHOWN));    /* and where to see it again */
@@ -2874,6 +3153,25 @@ static void scr_game(void)
     if (fs) {
         ui_text(W - 60, lib_scanning() ? 116 : 84, fs, 18, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT);
     }
+#ifdef XBASED_UWP
+    if (D.edit_key) {
+        if (!was_editing) {
+            /* started this frame (the row chosen): the press isn't a key's */
+            memset(&osk, 0, sizeof(osk));
+            osk.mx = osk.my = -1;
+            osk.pad = D.in.pad;
+        }
+        if (dash_text_panel(&osk, T(S_RENAME), D.edit_tmp, sizeof(D.edit_tmp))) {
+            lib_set_name(g, D.edit_tmp);
+            D.edit_key = NULL;
+            D.typing = false;
+            SDL_StopTextInput(SDL_GetKeyboardFocus());
+        }
+        D.in = osk;     /* the hints' glyphs: the input's own */
+        dash_text_hints(&osk);
+        return;
+    }
+#endif
     if (D.in.back) {
         dash_pop();
     }
@@ -3129,7 +3427,11 @@ int dash_run(SDL_Window *win, const char *exe)
     memset(&D, 0, sizeof(D));
     g_win = win;
     ptr_install(win);   /* xbased's pointer (pointer.h) */
+#ifdef XBASED_UWP
+    ptr_hide(win);      /* it shows when the mouse moves (poll_input) */
+#else
     SDL_HideCursor();   /* it shows when the mouse moves (poll_input) */
+#endif
     g_cursor_at = 0;
     snprintf(D.exe, sizeof(D.exe), "%s", exe);
     char p[1200];
@@ -3166,6 +3468,9 @@ int dash_run(SDL_Window *win, const char *exe)
     int fn;
     folders(&fv, &fn);
     lib_scan(fv, fn);
+#ifdef XBASED_UWP
+    uwp_session_start();
+#endif
     if (cfg_bool(&D.global, "covers", true) && fn) {
         /* box art for games without, once the scan is done (lib_poll) */
     }
@@ -3208,6 +3513,21 @@ int dash_run(SDL_Window *win, const char *exe)
         update_poll();
         /* a scan done: box art for the games without (those found since too) */
         const bool scanning = lib_scanning();
+#ifdef XBASED_UWP
+        uwp_session_poll(scanning);
+        if (was_scanning && !scanning) {
+            dash_browse_warm();     /* the drives looked at once the library is read: the broker takes one call at a time */
+            char xp[1400];
+            xbox_dashboard_path(xp, sizeof(xp));
+            char *xd = SDL_strdup(xp);
+            SDL_Thread *lt = xd ? SDL_CreateThread(look_behind, "dash.look", xd) : NULL;
+            if (lt) {
+                SDL_DetachThread(lt);
+            } else {
+                SDL_free(xd);
+            }
+        }
+#endif
         if (was_scanning && !scanning && cfg_bool(&D.global, "covers", true) && lib_count()) {
             lib_fetch_all_covers();
         }
@@ -3264,6 +3584,9 @@ int dash_run(SDL_Window *win, const char *exe)
         /* the screen's foreground in a layer: the transitions turn it in 3D */
         g_layer = ui_layer_begin(g_layer);
         lib_show_hidden(true);     /* the Games screen leaves hidden games out while it draws */
+#ifdef XBASED_UWP
+        g_clock_left = 0;
+#endif
         switch (dash_top()) {
         case SCR_MAIN: scr_main(); break;
         case SCR_GAMES: scr_games(); break;
@@ -3339,7 +3662,10 @@ int dash_run(SDL_Window *win, const char *exe)
         ready_signal();
         D.anim += 1.0f / 60;
         /* xbased.ini changed by hand while xbased runs (a folder added in a
-         * text editor): read again, or leaving would write the old one over it */
+         * text editor): read again, or leaving would write the old one over it.
+         * Not on the Xbox: its USB drive's file took 0.22 s to look at there,
+         * the menu stalled each second, and nothing edits it there meanwhile. */
+#ifndef XBASED_UWP
         static double ini_checked;
         if (ui_time() - ini_checked > 1.0) {
             ini_checked = ui_time();
@@ -3349,6 +3675,7 @@ int dash_run(SDL_Window *win, const char *exe)
                 i18n_set(cfg_get(&D.global, "ui.lang"));
             }
         }
+#endif
                 /* the folders changed (one added, removed or swapped for another): scan again */
         static unsigned last_sig;
         folders(&fv, &fn);
@@ -3365,6 +3692,9 @@ int dash_run(SDL_Window *win, const char *exe)
         last_sig = sig;
     }
     dash_save_cfg();
+#ifdef XBASED_UWP
+    dash_save_wait();
+#endif
     lib_shutdown();
     snd_shutdown();
     pad_forget();
@@ -3523,7 +3853,11 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
     g_game_running = true;
     g_win = win;
     ptr_install(win);   /* xbased's pointer (pointer.h) */
+#ifdef XBASED_UWP
+    ptr_hide(win);      /* it shows when the mouse moves (poll_input) */
+#else
     SDL_HideCursor();   /* it shows when the mouse moves (poll_input) */
+#endif
     g_cursor_at = 0;
     char p[1200];
     snprintf(p, sizeof(p), "%s", cfg_global_path());

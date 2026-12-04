@@ -282,7 +282,14 @@ typedef struct HleCmdTex {
     uint32_t xfmt;              /* X_D3DFORMAT code */
     uint32_t w, h, d, levels, faces;
     uint32_t arena_off, arena_len;
+#ifdef XBASED_DOZEN
+    /* 0: each level's rows one after another; 256: each level at a
+     * 512-byte boundary, its rows 256 bytes apart rounded up
+     * (HLE_QUIRK_COPY_ALIGN) */
+    uint32_t row_align;
+#else
     uint32_t pad;
+#endif
 } HleCmdTex;
 
 #define HLE_DRAW_MAX_BIND 16

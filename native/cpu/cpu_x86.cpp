@@ -25,6 +25,9 @@
  */
 #include "native/cpu/cpu.h"
 #include "native/cpu/x64asm.h"
+#ifdef XBASED_UWP
+#include "native/core/jit_mem.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -161,6 +164,9 @@ struct NcCpu {
     volatile uint8_t *volatile *poll_ptr = nullptr;
     L1Entry *l1 = nullptr;
     uint8_t *code_begin = nullptr, *code_end = nullptr, *code_p = nullptr;
+#ifdef XBASED_UWP
+    NcJit jit {};               /* the stubs and the code (jit_mem.h: W^X on the Xbox) */
+#endif
     /* stubs */
     uint8_t *s_enter = nullptr, *s_restore = nullptr, *s_exit = nullptr, *s_sysop = nullptr;
     uint8_t *s_lookup = nullptr, *s_dispatch = nullptr, *s_dispatch_rip = nullptr, *s_hlt = nullptr;
@@ -324,7 +330,21 @@ static void call_abs(Asm &a, const void *fn)
 extern "C" uint8_t *nc_x86_sysop_entry(NcFrame *f);
 extern "C" uint8_t *nc_x86_lookup_entry(NcFrame *f);
 
+#ifdef XBASED_UWP
+static bool build_stubs_in(NcCpu *cpu);
+
 static bool build_stubs(NcCpu *cpu)
+{
+    nc_jit_writable(&cpu->jit, cpu->region + REGION_STUBS, STUBS_SIZE);
+    const bool ok = build_stubs_in(cpu);
+    nc_jit_executable(&cpu->jit);
+    return ok;
+}
+
+static bool build_stubs_in(NcCpu *cpu)
+#else
+static bool build_stubs(NcCpu *cpu)
+#endif
 {
     Asm a(cpu->region + REGION_STUBS, cpu->region + REGION_STUBS + STUBS_SIZE);
     static const ZydisRegister callee[8] = {ZYDIS_REGISTER_RBX, ZYDIS_REGISTER_RBP, ZYDIS_REGISTER_RDI,
@@ -1417,6 +1437,16 @@ static void flush_all(NcCpu *cpu)
     nc_log("xbased-native", "cpu: translation buffer flushed (%llu so far)", (unsigned long long)cpu->flushes);
 }
 
+#ifdef XBASED_UWP
+/* a jump in code already made, set to target (W^X: its page writable
+ * till the next return to the code) */
+static void repatch(NcCpu *cpu, uint8_t *rel32, const void *target)
+{
+    nc_jit_writable(&cpu->jit, rel32, 4);
+    patch_rel32(rel32, target);
+}
+
+#endif
 static void link_block(NcCpu *cpu, Block *b)
 {
     if (g_smc_check) {
@@ -1426,7 +1456,11 @@ static void link_block(NcCpu *cpu, Block *b)
         Exit &e = b->exits[i];
         auto it = cpu->blocks.find(e.target);
         if (it != cpu->blocks.end() && !it->second->dead) {
+#ifdef XBASED_UWP
+            repatch(cpu, e.rel32, it->second->code);
+#else
             patch_rel32(e.rel32, it->second->code);
+#endif
         }
         cpu->incoming[e.target].push_back({b, i});
     }
@@ -1437,7 +1471,11 @@ static void link_block(NcCpu *cpu, Block *b)
     if (in != cpu->incoming.end()) {
         for (auto &site : in->second) {
             if (!site.first->dead) {
+#ifdef XBASED_UWP
+                repatch(cpu, site.first->exits[site.second].rel32, b->code);
+#else
                 patch_rel32(site.first->exits[site.second].rel32, b->code);
+#endif
             }
         }
     }
@@ -1456,7 +1494,11 @@ static void kill_block(NcCpu *cpu, Block *b)
      * translation of what was just replaced: the incoming list below skips
      * sites in dead blocks. Through the stub the dispatcher finds the new. */
     for (Exit &e : b->exits) {
+#ifdef XBASED_UWP
+        repatch(cpu, e.rel32, e.stub);
+#else
         patch_rel32(e.rel32, e.stub);
+#endif
     }
     if (b->bypass) {
         cpu->bypass.erase(b->eip);
@@ -1469,7 +1511,11 @@ static void kill_block(NcCpu *cpu, Block *b)
         for (auto &site : in->second) {
             if (!site.first->dead) {
                 Exit &e = site.first->exits[site.second];
+#ifdef XBASED_UWP
+                repatch(cpu, e.rel32, e.stub);
+#else
                 patch_rel32(e.rel32, e.stub);
+#endif
             }
         }
     }
@@ -1485,6 +1531,10 @@ static Block *translate(NcCpu *cpu, uint32_t eip, bool bypass)
     b->eip = eip;
     b->bypass = bypass;
     b->code = cpu->code_p;
+#ifdef XBASED_UWP
+    /* (a block of 256 instructions and its exits' stubs: well under it) */
+    nc_jit_writable(&cpu->jit, cpu->code_p, std::min<size_t>((size_t)(cpu->code_end - cpu->code_p), 128u << 10));
+#endif
     Translator t {cpu, Asm(cpu->code_p, cpu->code_end - 4096), b, eip, {}};
     Asm &a = t.a;
 
@@ -1901,18 +1951,48 @@ extern "C" uint8_t *nc_x86_sysop_entry(NcFrame *f)
         }
     }
     if ((op == NC_SYSOP_OTHER || op == NC_SYSOP_INTO) && emulate(cpu, f)) {
+#ifdef XBASED_UWP
+        uint8_t *next = next_for(cpu, f);
+        nc_jit_executable(&cpu->jit);
+        return next;
+#else
         return next_for(cpu, f);
+#endif
     }
     if (!cpu->cfg.sysop(cpu->cfg.opaque, f, op, size)) {
         nc_log("xbased-native", "cpu: unhandled system op %d at %08x", (int)op, (uint32_t)f->rip);
         abort();
     }
+#ifdef XBASED_UWP
+    /* (the system op may have invalidated code: the kernel's protection
+     * changes, a module loaded) */
+    uint8_t *next = next_for(cpu, f);
+    nc_jit_executable(&cpu->jit);
+    return next;
+}
+
+extern "C" uint8_t *nc_x86_lookup_entry(NcFrame *f)
+{
+    uint8_t *next = next_for(f->cpu, f);
+    nc_jit_executable(&f->cpu->jit);
+    return next;
+}
+
+/* The code written since it last ran, executable again (jit_mem.h): before
+ * a fault's handler resumes the code (the fault may have invalidated some) */
+extern "C" void nc_cpu_code_ready(void)
+{
+    if (g_cpu) {
+        nc_jit_executable(&g_cpu->jit);
+    }
+#else
     return next_for(cpu, f);
 }
 
 extern "C" uint8_t *nc_x86_lookup_entry(NcFrame *f)
 {
     return next_for(f->cpu, f);
+#endif
 }
 
 /* --------------------------------------------------------- the poll */
@@ -2151,8 +2231,13 @@ extern "C" NcCpu *nc_cpu_create(const NcCpuConfig *cfg, uint32_t fs_base)
     cpu->fs_base = fs_base;
     ZydisDecoderInit(&cpu->dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
 
+#ifdef XBASED_UWP
+    cpu->region = (uint8_t *)nc_jit_alloc(REGION_SIZE);
+    if (!cpu->region || !nc_jit_manage(&cpu->jit, cpu->region + REGION_STUBS, REGION_SIZE - REGION_STUBS)) {
+#else
     cpu->region = (uint8_t *)VirtualAlloc(nullptr, REGION_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     if (!cpu->region) {
+#endif
         nc_log("xbased-native", "cpu: no translation buffer (%lu)", (unsigned long)GetLastError());
         delete cpu;
         return nullptr;
@@ -2434,6 +2519,9 @@ extern "C" void nc_cpu_run(NcCpu *cpu, const NcCpuContext *c)
 #endif
     nc_frame_load(f, c);
     f->next_code = (uint64_t)(uintptr_t)next_for(cpu, f);
+#ifdef XBASED_UWP
+    nc_jit_executable(&cpu->jit);
+#endif
     reinterpret_cast<void (*)(NcFrame *)>(cpu->s_enter)(f);
 }
 

@@ -11,7 +11,7 @@
 
 #include <pthread.h>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XBASED_UWP)
 /* Windows: the desktop compositor's frames (DwmFlush returns at each of the
  * primary monitor's vblanks) stand in for Choreographer's vsyncs. */
 #include <windows.h>
@@ -63,8 +63,8 @@ static void *vsync_thread(void *arg)
     return NULL;
 }
 #else
-/* Linux: no compositor's vblanks to follow; the emulated display's clock
- * runs free (nv2a.c, as with no panel) */
+/* Linux, the Xbox: no compositor's vblanks to follow; the emulated
+ * display's clock runs free (nv2a.c, as with no panel) */
 static void *vsync_thread(void *arg)
 {
     return arg;

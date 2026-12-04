@@ -152,7 +152,9 @@ static void no_power_throttling(void)
 __attribute__((constructor)) static void nc_win_init(void)
 {
     _set_fmode(_O_BINARY);
-    timeBeginPeriod(1);
+#ifndef XBASED_UWP
+    timeBeginPeriod(1);     /* (the Xbox has no winmm) */
+#endif
     no_power_throttling();
     clock_init();
     WSADATA wsa;

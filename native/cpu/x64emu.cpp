@@ -10,6 +10,9 @@
 #include "native/cpu/x64emu.h"
 #include "native/cpu/x64asm.h"
 #include "native/core/nc.h"
+#ifdef XBASED_UWP
+#include "native/core/jit_mem.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -24,8 +27,15 @@ using namespace x64;
 
 namespace {
 
+#ifdef XBASED_UWP
+/* the code a page of its own, the registers on the next: on the Xbox the
+ * code's page is writable or executable, never both (core/jit_mem.h) */
+struct alignas(4096) Page {
+    uint8_t code[4096];
+#else
 struct alignas(4096) Page {
     uint8_t code[1024];
+#endif
     alignas(16) uint8_t data[16];
     uint64_t gpr[16];
     uint64_t rflags;
@@ -43,6 +53,9 @@ struct Decoded {
 };
 
 thread_local Page *t_page;
+#ifdef XBASED_UWP
+thread_local NcJit t_jit;
+#endif
 thread_local Decoded t_dec;
 
 const ZydisRegister k_gpr[16] = {ZYDIS_REGISTER_RAX, ZYDIS_REGISTER_RCX, ZYDIS_REGISTER_RDX, ZYDIS_REGISTER_RBX,
@@ -185,12 +198,23 @@ extern "C" bool nc_x64_run(void *ctxp, uint8_t data[16])
         return false;
     }
     if (!t_page) {
+#ifdef XBASED_UWP
+        t_page = (Page *)nc_jit_alloc(sizeof(Page));
+        if (!t_page) {
+            return false;
+        }
+        nc_jit_manage(&t_jit, t_page->code, sizeof(t_page->code));
+    }
+    Page *p = t_page;
+    nc_jit_writable(&t_jit, p->code, sizeof(p->code));
+#else
         t_page = (Page *)VirtualAlloc(nullptr, sizeof(Page), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
         if (!t_page) {
             return false;
         }
     }
     Page *p = t_page;
+#endif
 
     ZydisEncoderRequest req;
     if (!ZYAN_SUCCESS(ZydisEncoderDecodedInstructionToEncoderRequest(&d.in, d.ops, d.in.operand_count_visible, &req))) {
@@ -251,6 +275,9 @@ extern "C" bool nc_x64_run(void *ctxp, uint8_t data[16])
     }
     p->rflags = (c->EFlags & 0x00000CD5u) | 0x202; /* the arithmetic flags and DF */
     memcpy(p->guest_fx, &c->FltSave, 512);
+#ifdef XBASED_UWP
+    nc_jit_executable(&t_jit);
+#endif
     FlushInstructionCache(GetCurrentProcess(), p->code, sizeof(p->code));
     reinterpret_cast<void (*)()>(p->code)();
     DWORD64 *w = &c->Rax;

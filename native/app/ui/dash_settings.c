@@ -473,20 +473,32 @@ void scr_settings(void)
     switch (D.tab) {
     case 0:
         rows_video(&l);
-        opt_bool(&l, S_FULLSCREEN, "fullscreen", true, true);
+#ifndef XBASED_UWP
+        opt_bool(&l, S_FULLSCREEN, "fullscreen", true, true);   /* (the Xbox: always) */
+#endif
         opt_bool(&l, S_SHOW_FPS, "showfps", false, false);
         opt_bool(&l, S_VSYNC, "vsync", true, false);
         {
             /* full screen at the panel's highest refresh a multiple of 60
              * Hz (win_main.c fs_mode), and the limit of the games set to
-             * Uncapped (never under 60: the console's own rate) */
+             * Uncapped (never under 60: the console's own rate); the Xbox's
+             * mode is the console's own */
+#ifndef XBASED_UWP
             static const char *const fv[] = {"desktop", "60"};
             const char *fn[] = {T(S_FSRATE_DESKTOP), T(S_FSRATE_60)};
             opt_choice(&l, S_FSRATE, "fsrate", fv, fn, 2, "desktop");
+#endif
+#ifdef XBASED_UWP
+            /* (the Xbox: a TV's 60 or 120 Hz) */
+            static const char *const mv[] = {"refresh", "60", "120", "0"};
+            const char *mn[] = {T(S_MAXFPS_REFRESH), "60 fps", "120 fps", T(S_MAXFPS_NONE)};
+            opt_choice(&l, S_MAXFPS, "maxfps", mv, mn, 4, "refresh");
+#else
             static const char *const mv[] = {"refresh", "60", "90", "120", "144", "240", "0"};
             const char *mn[] = {T(S_MAXFPS_REFRESH), "60 fps", "90 fps", "120 fps", "144 fps", "240 fps",
                                 T(S_MAXFPS_NONE)};
             opt_choice(&l, S_MAXFPS, "maxfps", mv, mn, 7, "refresh");
+#endif
         }
         break;
     case 1: {
@@ -552,6 +564,11 @@ void scr_settings(void)
              * and audio settings, which become the app's (console_cfg.c);
              * greyed while the hard disk hasn't it */
             const bool have = dash_xbox_dashboard_installed();
+#ifdef XBASED_UWP
+            /* (the Xbox: only once its files are there, its hard disk being in
+             * the app's own storage, out of reach but through the Device Portal) */
+            if (have) {
+#endif
             if (!have) {
                 list_next_off(LIST_OFF, S_XBOX_DASH_MISSING);
             }
@@ -561,6 +578,9 @@ void scr_settings(void)
             if (list_selected(&l)) {
                 dash_help(T(have ? S_XBOX_DASH_SYS_HELP : S_XBOX_DASH_MISSING), HELP_NOW);
             }
+#ifdef XBASED_UWP
+            }
+#endif
         }
         break;
     }
@@ -587,13 +607,16 @@ void scr_settings(void)
         opt_bool(&l, S_TRANSITIONS, "ui.fx", true, false);
         opt_bool(&l, S_UI_43, "ui.43", false, false);   /* menus in a centered 4:3 area (ui_set_frame43) */
         opt_bool(&l, S_UI_SOUNDS, "ui.sounds", true, false);
+#ifndef XBASED_UWP
         {
             /* the game menu's last option: back to the dashboard, or xbased
-             * closed (a launcher like LaunchBox started the game, #502) */
+             * closed (a launcher like LaunchBox started the game, #502; the
+             * Xbox has none) */
             static const char *const qv[] = {"dash", "exit"};
             const char *qn[] = {T(S_QUIT_TO_DASH), T(S_QUIT_CLOSE)};
             opt_choice(&l, S_QUIT_MODE, "ui.quit", qv, qn, 2, "dash");
         }
+#endif
         opt_bool(&l, S_CHECK_UPDATES, "update.check", true, false);
         opt_bool(&l, S_SHOW_HIDDEN, "ui.showhidden", false, false);
         opt_bool(&l, S_CLOCK_12H, "ui.clock12", false, false);
@@ -745,6 +768,11 @@ void scr_settings(void)
          * the Xbox controller hasn't (no game means them), or Back with a
          * button for controllers without Guide */
         for (int h = 0; h < IM_HOTKEYS; h++) {
+#ifdef XBASED_UWP
+            if (h == IM_HK_FULL) {
+                continue;   /* (the Xbox: always the whole screen) */
+            }
+#endif
             char val[64];
             im_hotkey_name(&D.global, h, val, sizeof(val));
             if (list_row(&l, T(im_hotkey_label(h)), val, NULL)) {
@@ -762,6 +790,11 @@ void scr_settings(void)
             }
         }
         for (int h = 0; h < IM_HOTKEYS; h++) {
+#ifdef XBASED_UWP
+            if (h == IM_HK_FULL) {
+                continue;   /* (the Xbox: always the whole screen) */
+            }
+#endif
             static const char *const k_names[IM_HOTKEYS] = {"menu", "save", "load", "turbo", "turbotoggle", "pause", "shot",
                                                             "full", "fps"};
             char key[24], label[96];
@@ -852,10 +885,17 @@ void scr_game_settings(void)
         opt_bool(&l, S_VSYNC, "vsync", true, false);
         {
             /* the limit when this game's frame rate is unlocked (Mods & patches) */
+#ifdef XBASED_UWP
+            /* (the Xbox: a TV's 60 or 120 Hz) */
+            static const char *const mv[] = {"refresh", "60", "120", "0"};
+            const char *mn[] = {T(S_MAXFPS_REFRESH), "60 fps", "120 fps", T(S_MAXFPS_NONE)};
+            opt_choice(&l, S_MAXFPS, "maxfps", mv, mn, 4, "refresh");
+#else
             static const char *const mv[] = {"refresh", "60", "90", "120", "144", "240", "0"};
             const char *mn[] = {T(S_MAXFPS_REFRESH), "60 fps", "90 fps", "120 fps", "144 fps", "240 fps",
                                 T(S_MAXFPS_NONE)};
             opt_choice(&l, S_MAXFPS, "maxfps", mv, mn, 7, "refresh");
+#endif
         }
         break;
     case 1: {
@@ -2147,6 +2187,10 @@ void scr_remap(void)
 
 /* ------------------------------------------------------------ online */
 
+#ifdef XBASED_UWP
+static enum UiStr g_edit_label;    /* the field the keyboard's panel types into */
+#endif
+
 static void text_field(List *l, enum UiStr label, const char *key, const char *def)
 {
     const char *v = cfg_get(&D.global, key);
@@ -2163,6 +2207,10 @@ static void text_field(List *l, enum UiStr label, const char *key, const char *d
             D.edit_key = key;
             snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", v ? v : def);
             SDL_StartTextInput(SDL_GetKeyboardFocus());
+#ifdef XBASED_UWP
+            g_edit_label = label;
+            D.typing = true;    /* a keyboard's letters type (not the keys' moves) */
+#endif
         }
     }
     if (editing) {
@@ -2189,6 +2237,14 @@ void scr_online(void)
     const float W = ui_w(), H = ui_h();
     draw_header(T(S_ONLINE), NULL);
     D.editing_game = false;
+#ifdef XBASED_UWP
+    /* a field typed into: the keyboard's panel takes the input */
+    const bool was_editing = D.edit_key != NULL;
+    In osk = D.in;
+    if (was_editing) {
+        dash_text_take(&osk);
+    }
+#endif
     List l;
     list_begin(&l, 74, 150, W - 148, 330, 58);
     static const char *nv[] = {"off", "nat", "kai", "lan"};
@@ -2212,7 +2268,13 @@ void scr_online(void)
     if (site && list_row(&l, T(S_OPEN_WEBSITE), site, NULL)) {
         SDL_OpenURL(site);
     }
+#ifdef XBASED_UWP
+    /* (the Xbox: only once its files are there, its hard disk being in the
+     * app's own storage, out of reach but through the Device Portal) */
+    if (net && !strcmp(net, "nat") && dash_xbox_dashboard_installed()) {
+#else
     if (net && !strcmp(net, "nat")) {
+#endif
         /* Insignia's sign-up and the accounts: the Xbox dashboard's Xbox Live */
         if (list_row(&l, T(S_XBOX_DASH), dash_xbox_dashboard_installed() ? NULL : T(S_NOT_INSTALLED), NULL)) {
             dash_open_xbox_dashboard();
@@ -2226,6 +2288,26 @@ void scr_online(void)
     dash_help(help, HELP_NOW);
     dash_help_draw();
     (void)H;
+#ifdef XBASED_UWP
+    if (D.edit_key) {
+        if (!was_editing) {
+            /* started this frame (the row chosen): the press isn't a key's */
+            memset(&osk, 0, sizeof(osk));
+            osk.mx = osk.my = -1;
+            osk.pad = D.in.pad;
+        }
+        if (dash_text_panel(&osk, T(g_edit_label), D.edit_tmp, sizeof(D.edit_tmp))) {
+            cfg_set(&D.global, D.edit_key, D.edit_tmp);
+            D.edit_key = NULL;
+            D.typing = false;
+            SDL_StopTextInput(SDL_GetKeyboardFocus());
+        }
+        D.in = osk;     /* the hints' glyphs: the input's own */
+        dash_text_hints(&osk);
+        return;
+    }
+    D.typing = false;   /* (Esc on a keyboard left the field) */
+#endif
     if (D.in.back && !D.edit_key) {
         dash_save_cfg();
         dash_pop();

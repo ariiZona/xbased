@@ -26,7 +26,7 @@ static size_t gen(const HleFfhwKey *k, uint32_t in_mask)
     uint32_t tok[HLE_FFHW_SLOTS * 4];
     memcpy(tok, k, sizeof(*k));
     HleVshKey vk = { .in_mask = in_mask };
-    return hle_ffhw_glsl(tok, HLE_FFHW_SLOTS, &vk, buf, sizeof(buf));
+    return hle_ffhw_glsl(tok, HLE_FFHW_SLOTS, &vk, false, buf, sizeof(buf));
 }
 
 static void test_unlit(void)
@@ -86,7 +86,7 @@ static void test_not_a_key(void)
 {
     uint32_t tok[12] = { 0 };
     HleVshKey vk = { 0 };
-    HT_CHECK(hle_ffhw_glsl(tok, 3, &vk, buf, sizeof(buf)) == 0);
+    HT_CHECK(hle_ffhw_glsl(tok, 3, &vk, false, buf, sizeof(buf)) == 0);
     HT_CHECK(!hle_ffhw_is(tok, 3));
     tok[0] = HLE_FFHW_MAGIC;
     HT_CHECK(!hle_ffhw_is(tok, 2));

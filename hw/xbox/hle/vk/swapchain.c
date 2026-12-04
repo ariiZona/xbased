@@ -1018,11 +1018,20 @@ void hle_present_set_ff(bool on)
  * (IMMEDIATE, else MAILBOX, else FIFO: what the surface has), or adaptive
  * (#554: FIFO RELAXED, the frame's presenter its own way). A change makes
  * the swapchain again at the next frame. The emulated display's 60 Hz
- * paces the frames either way (present.c). */
+ * paces the frames either way (present.c).
+ * The Xbox: always off. Its compositor shows whole frames, so off doesn't
+ * tear there, and FIFO only added input lag. */
+#ifdef XBASED_UWP
+static int g_vsync = 0;
+#else
 static int g_vsync = 1;
+#endif
 
 void hle_present_set_vsync(int mode)
 {
+#ifdef XBASED_UWP
+    mode = 0;
+#endif
     mode = mode < 0 || mode > 2 ? 1 : mode;
     if (mode != g_vsync) {
         g_vsync = mode;

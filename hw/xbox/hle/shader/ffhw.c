@@ -178,7 +178,7 @@ static void lighting(Buf *b, const HleFfhwKey *k)
     }
 }
 
-size_t hle_ffhw_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *vk, char *buf,
+size_t hle_ffhw_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *vk, bool points, char *buf,
                      size_t cap)
 {
     if (!hle_ffhw_is(tokens, nslots)) {
@@ -257,7 +257,7 @@ size_t hle_ffhw_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *v
     if (b.overflow) {
         return 0;
     }
-    return hle_vsh_glsl_wrap(vk, body, k.fog != 0, buf, cap);
+    return hle_vsh_glsl_wrap(vk, body, k.fog != 0, points, buf, cap);
 }
 
 /* ---- the specular exponent ---- */

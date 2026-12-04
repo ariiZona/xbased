@@ -580,7 +580,8 @@ static const char *item_label(const Item *it)
 }
 
 /* "key  ·  element": a stick's four keys (up, left, down, right: WASD) and
- * its stick's name when its four ways are that stick's own */
+ * its stick's name when its four ways are that stick's own. The Xbox: the
+ * element alone (no keyboard there). */
 static void item_value(const Config *c, const Item *it, char *out, size_t n)
 {
     char k[48], pd[48];
@@ -588,8 +589,12 @@ static void item_value(const Config *c, const Item *it, char *out, size_t n)
         im_binding_parts(c, D.player, it->input, k, sizeof(k), pd, sizeof(pd));
         /* its mode (#543) after it, where it has one */
         const int md = im_mode(c, D.player, it->input);
-        snprintf(out, n, "%s  ·  %s%s%s", k, pd, md ? "  ·  " : "",
-                 md == IM_MODE_TOGGLE ? T(S_MODE_TOGGLE) : md == IM_MODE_HOLD ? T(S_MODE_HOLD) : "");
+        const char *ms = md == IM_MODE_TOGGLE ? T(S_MODE_TOGGLE) : md == IM_MODE_HOLD ? T(S_MODE_HOLD) : "";
+#ifdef XBASED_UWP
+        snprintf(out, n, "%s%s%s", pd, md ? "  ·  " : "", ms);
+#else
+        snprintf(out, n, "%s  ·  %s%s%s", k, pd, md ? "  ·  " : "", ms);
+#endif
         return;
     }
     static const int k_order[4] = {0, 2, 1, 3};     /* up left down right */
@@ -610,7 +615,11 @@ static void item_value(const Config *c, const Item *it, char *out, size_t n)
             snprintf(pads, sizeof(pads), "%s", T(s ? S_IN_RSTICK : S_IN_LSTICK));
         }
     }
+#ifdef XBASED_UWP
+    snprintf(out, n, "%s", pads);
+#else
     snprintf(out, n, "%s  ·  %s", keys, pads);
+#endif
 }
 
 /* ------------------------------------------------------------ the live input */

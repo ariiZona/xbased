@@ -95,12 +95,13 @@ static void op_expr(Buf *b, const Nv2aVshOperation *o)
     case NV2AOP_MAD:
         put(b, "(mulz("); I(0); put(b, ", "); I(1); put(b, ") + "); I(2); put(b, ")");
         break;
-    case NV2AOP_DP3: put(b, "vec4(dot(("); I(0); put(b, ").xyz, ("); I(1); put(b, ").xyz))");
+    /* the dot products rounded once (ff.h HLE_NVDOT_GLSL) */
+    case NV2AOP_DP3: put(b, "vec4(nvdot(vec4(("); I(0); put(b, ").xyz, 0.0), vec4(("); I(1);
+        put(b, ").xyz, 0.0)))");
         break;
-    case NV2AOP_DP4: put(b, "vec4(dot("); I(0); put(b, ", "); I(1); put(b, "))"); break;
+    case NV2AOP_DP4: put(b, "vec4(nvdot("); I(0); put(b, ", "); I(1); put(b, "))"); break;
     case NV2AOP_DPH:
-        put(b, "vec4(dot(("); I(0); put(b, ").xyz, ("); I(1); put(b, ").xyz) + ("); I(1);
-        put(b, ").w)");
+        put(b, "vec4(nvdot(vec4(("); I(0); put(b, ").xyz, 1.0), "); I(1); put(b, "))");
         break;
     case NV2AOP_DST:
         put(b, "dst4("); I(0); put(b, ", "); I(1); put(b, ")");
@@ -163,6 +164,7 @@ static void out_write(Buf *b, const Nv2aVshOutput *o, const char *val, bool *fog
 }
 
 static const char k_lib[] =
+    HLE_NVDOT_GLSL
     "vec4 mulz(vec4 a, vec4 b) {\n"
     "  vec4 r = a * b;\n"
     "  vec4 z = vec4(equal(a, vec4(0.0))) + vec4(equal(b, vec4(0.0)));\n"
@@ -265,7 +267,7 @@ static void head(Buf *bp, const HleVshKey *k)
     *bp = b;
 }
 
-static void tail(Buf *b, const HleVshKey *k, bool fogw, bool carry);
+static void tail(Buf *b, const HleVshKey *k, bool fogw, bool carry, bool points);
 
 /* the operands an operation reads, as op_expr turns them into GLSL */
 static unsigned op_inputs(const Nv2aVshOperation *o)
@@ -527,11 +529,14 @@ bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u)
     return true;
 }
 
-size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k,
+size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k, int pts,
                     char *buf, size_t cap)
 {
     Buf b = { buf, cap, 0, false };
     head(&b, k);
+    if (pts > 0) {
+        put(&b, "  oPts.x = %d.0 / 8.0;\n", pts);
+    }
     bool final = false, fogw = false;
     for (unsigned s = 0; s < nslots && s < HLE_VSH_MAX_SLOTS && !final; s++) {
         Nv2aVshStep st;
@@ -566,16 +571,16 @@ size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k,
     if (!final) {
         return 0;
     }
-    tail(&b, k, fogw, true);
+    tail(&b, k, fogw, true, pts >= 0);
     return b.overflow ? 0 : b.len;
 }
 
-size_t hle_vsh_glsl_wrap(const HleVshKey *k, const char *body, bool fogw, char *buf, size_t cap)
+size_t hle_vsh_glsl_wrap(const HleVshKey *k, const char *body, bool fogw, bool points, char *buf, size_t cap)
 {
     Buf b = { buf, cap, 0, false };
     head(&b, k);
     put(&b, "%s", body);
-    tail(&b, k, fogw, false);
+    tail(&b, k, fogw, false, points);
     return b.overflow ? 0 : b.len;
 }
 
@@ -583,7 +588,7 @@ size_t hle_vsh_glsl_wrap(const HleVshKey *k, const char *body, bool fogw, char *
  * space. fogw: oFog was written; carry: a title's program (not the fixed
  * function's, ffhw.c, whose push block's mvp is its matrix), which takes the
  * fog left for it when it writes none. */
-static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry)
+static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry, bool points)
 {
     Buf b = *bp;
     /* specular off (NV2A SPECULAR_ENABLE clear): the pixel stage sees
@@ -608,8 +613,13 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry)
     } else {
         put(&b, "  vFog = %s;\n", k->fog_table ? "0.0" : "1.0");
     }
-    put(&b, "  gl_PointSize = max(oPts.x, 1.0) * float(max((pc.flags >> 16) & 255u, 1u));\n"
-            /* screen space -> clip space (the NV2A rasterizer's subpixel
+    /* a point's size in the target's pixels, the console's on an
+     * antialiased one (ff.h HLE_POINT_AA_GLSL); other primitives' texts as
+     * they were */
+    put(&b, points ? "  gl_PointSize = max(oPts.x, 1.0) * float(max((pc.flags >> 16) & 255u, 1u)) * "
+                     HLE_POINT_AA_GLSL ";\n"
+                   : "  gl_PointSize = max(oPts.x, 1.0) * float(max((pc.flags >> 16) & 255u, 1u));\n");
+    put(&b, /* screen space -> clip space (the NV2A rasterizer's subpixel
              * placement, ff.h) */
             "  float w = oPos.w;\n"
             "  if (w == 0.0) w = 1.0;\n"
@@ -626,9 +636,9 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry)
      * must not clip the primitive (Forza's sky dome past the far plane, its
      * minimap at z far below 0), so the clip z only keeps w >= 0. */
     if (!k->wbuf && !k->zfree) {
-        put(&b, HLE_ZNORM_GLSL("oPos.z", "zN"));
+        put(&b, HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZCLIP_GLSL("zN", "w", "zC"));
     }
-    put(&b, "  gl_Position = vec4(ndc * w, %s, w);\n", k->wbuf || k->zfree ? "0.0" : "zN * w");
+    put(&b, "  gl_Position = vec4(ndc * w, %s, w);\n", k->wbuf || k->zfree ? "0.0" : "zC");
     if (k->zclamp && g_hle_glsl_zclamp) {
         put(&b, HLE_ZCLAMP_GLSL);
     }

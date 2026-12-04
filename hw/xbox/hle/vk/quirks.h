@@ -63,8 +63,9 @@ static inline bool hle_quirk(uint32_t q)
     return (g_hle_quirks & q) != 0;
 }
 
-/* The driver's quirks (the device is created), and XBASED_HLE_QUIRKS. */
-void hle_quirks_init(VkPhysicalDevice phys);
+/* The driver's quirks (the device is created; legacy_vattr: it has
+ * VK_EXT_legacy_vertex_attributes on), and XBASED_HLE_QUIRKS. */
+void hle_quirks_init(VkPhysicalDevice phys, bool legacy_vattr);
 
 /* Once a frame: debug.xbased.quirks changed. */
 void hle_quirks_poll(void);

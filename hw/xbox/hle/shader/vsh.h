@@ -69,14 +69,19 @@ typedef struct HleVshUse {
 bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u);
 
 /* Parses nslots 4-dword instructions (stopping at the FINAL one) and writes
- * the GLSL into buf. Returns the length, or 0 when a slot does not decode,
- * no instruction is FINAL, or the text does not fit. */
-size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k,
+ * the GLSL into buf. pts: -1 for primitives drawn without points (the size
+ * left out), else points, whose size where the program writes no oPts is
+ * pts 1/8 pixels (SET_POINT_SIZE; 0 one pixel). Returns the length, or 0
+ * when a slot does not decode, no instruction is FINAL, or the text does not
+ * fit. */
+size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k, int pts,
                     char *buf, size_t cap);
 /* The same shader around body, GLSL statements in main that set the
  * registers (v0..v15 read, R0..R11 scratch; oPos in screen space as a
  * program leaves it, oD0, oD1, oB0, oB1, oT0..oT3, oFog, oPts); fogw: body
- * writes oFog. Returns the length, 0 when it does not fit. */
-size_t hle_vsh_glsl_wrap(const HleVshKey *k, const char *body, bool fogw, char *buf, size_t cap);
+ * writes oFog, points: drawn as points (their size in the console's pixels).
+ * Returns the length, 0 when it does not fit. */
+size_t hle_vsh_glsl_wrap(const HleVshKey *k, const char *body, bool fogw, bool points, char *buf,
+                         size_t cap);
 
 #endif

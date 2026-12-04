@@ -93,7 +93,6 @@ typedef struct HleCmdStatePart {
 
 typedef struct HleCmdVis {
     uint32_t index;             /* D3D visibility test index */
-    uint32_t div;               /* render-target samples per guest pixel (supersampling) */
     uint32_t report;            /* guest PA of the device's report for it, 0 none */
     uint32_t pad;
     uint64_t expect;            /* the value GetVisibilityTestResult waits for */
@@ -351,6 +350,9 @@ typedef struct HleCmdDraw {
     uint32_t taps;              /* bit s: the stage is one of a filter's taps, two or more
                                    stages of one quad reading one colour target
                                    (pb/pbdraw.c obj_native; vk/draw.c guest copies) */
+    uint32_t psize;             /* a program's point list without point parameters: the
+                                   size register (1/8 pixels) its points take where the
+                                   program writes no oPts; 0: one pixel (pb/pbdraw.c) */
 } HleCmdDraw;
 
 #define HLE_DRAW_NO_UBO   0xFFFFFFFFu

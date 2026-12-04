@@ -1165,9 +1165,8 @@ static uint32_t surf_slot(HleVkSurf *s, uint32_t ord, bool loop)
         ord = 0;
         view = s->view;
         if (s->general || !(s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) ||
-            s->fmt == VK_FORMAT_R8_UNORM || s->fmt == VK_FORMAT_R16_UNORM ||
-            s->fmt == VK_FORMAT_R8G8_UNORM || hle_surf_x_alpha(s)) {
-            /* depth: the depth aspect alone; B8, L16: the luminance swizzle; G8B8 (b, g, b, g);
+            s->fmt == VK_FORMAT_R8_UNORM || s->fmt == VK_FORMAT_R8G8_UNORM || hle_surf_x_alpha(s)) {
+            /* depth: the depth aspect alone; B8: the luminance swizzle; L16 (1, g, b, 1); G8B8 (b, g, b, g);
              * X8R8G8B8 and X1R5G5B5: alpha 1 */
             hle_surf_sample_views(s, &view, &cube);
         }
@@ -1463,10 +1462,10 @@ void hle_draw_fb_bind(VkCommandBuffer cb, HleVkSurf *rt)
 }
 
 /* The swizzle a target's sampled view has (hle_surf_sample_views): 1 B8, 2
- * X8 (alpha one), 3 G8B8; 0 none. */
+ * X8 (alpha one), 3 G8B8, 4 L16; 0 none. */
 static uint32_t sample_swz(const HleVkSurf *s)
 {
-    return s->fmt == VK_FORMAT_R8_UNORM ? 1 : hle_surf_x_alpha(s) ? 2 :
+    return s->fmt == VK_FORMAT_R8_UNORM ? 1 : hle_surf_x_alpha(s) ? 2 : hle_surf_l16(s) ? 4 :
            s->fmt == VK_FORMAT_R8G8_UNORM ? 3 : 0;
 }
 
@@ -1478,6 +1477,8 @@ static VkComponentMapping swz_components(uint32_t swz)
     case 2:  return (VkComponentMapping){ .a = VK_COMPONENT_SWIZZLE_ONE };
     case 3:  return (VkComponentMapping){ VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,
                                           VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G };
+    case 4:  return (VkComponentMapping){ VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_G,
+                                          VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE };
     default: return (VkComponentMapping){ 0 };
     }
 }
@@ -1933,6 +1934,13 @@ static VkSamplerAddressMode addr_mode(uint32_t a)
     }
 }
 
+/* a stage's sampler takes the nearest texel: its texture word's
+ * HLE_TEX_NEAREST (shader/ff.h) */
+static uint32_t tex_nearest(const uint32_t *tss)
+{
+    return (tss[TSS_MAGFILTER] & 7) < 2 || (tss[TSS_MINFILTER] & 7) < 2 ? HLE_TEX_NEAREST : 0;
+}
+
 /* sampler_index's lod_down: how many levels finer the stage must sample (the
  * source surface's resolution scale over the target's, as log2 in 1/16ths);
  * d16: the stage's texture a D16 shadow buffer (shadow_fmt 2), whose border
@@ -2186,7 +2194,8 @@ typedef struct PipeKey {
     uint32_t cfmt, dfmt;
     uint32_t topo_class;                /* bits 0-7: points, lines, triangles; 8-9: a
                                            triangle's polygon mode (0 fill, 1 line, 2
-                                           point); 16-24: a line's width in 1/8 pixel */
+                                           point); 16-24: a line's width in 1/8 pixel,
+                                           a program's points' size (HleCmdDraw.psize) */
     uint64_t vsh;                       /* vertex program hash, 0 = FF vertex shader */
     HleVshKey vk;
     uint32_t psh;                       /* 1 = register combiners (pk), else FF stages */
@@ -2197,6 +2206,14 @@ typedef struct PipeKey {
     /* After it, 8-aligned: there only without extended dynamic state */
     DsKey ds;
 } PipeKey;
+
+/* -1 for primitives drawn without points, else the points' size where a
+ * program writes no oPts (1/8 pixels, 0 one pixel; vsh.h hle_vsh_glsl) */
+static int pts(const PipeKey *k)
+{
+    return (k->topo_class & 0xFF) == 0 ? (int)(k->topo_class >> 16)
+           : ((k->topo_class >> 8) & 3) == 2 ? 0 : -1;
+}
 
 /* The key's bytes hashed, compared and recorded: up to vi, up to ds (caps.vids
  * off), or all of it (caps.eds1 or eds2 off) */
@@ -2951,6 +2968,7 @@ static int uber_slot_new(const PipeKey *kf, const uint32_t *tok, uint32_t ns, ui
             return -1;
         }
         hle_uber_keys(&kf->vk, &kf->pk, nst, cfg);
+        cfg[3] = (uint32_t)MAX(pts(kf), 0);
         g_ub.slive[s] = live;
         g_ub.sown[s] = owner;
         g_ub.sused[s] = now;
@@ -3395,8 +3413,9 @@ static bool dither_text(char *src, size_t cap, uint8_t mode)
  * (HleCaps.point_quads: Dozen's D3D12, so the Xbox's): a geometry stage
  * makes each point of a list the square its vertex stage's gl_PointSize
  * asks for. The vertex stage's text gets that size's half in NDC (vPsz, at
- * location 23: target pixels over the target's width and height at its
- * scale, the console's pixels over the antialiasing scale), the geometry
+ * location 23: the size over the target's scale and the points'
+ * antialiasing one, console pixels on each axis, 2 x 1 antialiasing's
+ * too, where gl_PointSize stays square), the geometry
  * stage the vertex stage's outputs (read from its declarations) for each
  * corner as they are, and the pixel stage's gl_PointCoord becomes the
  * corner's (vPointCoord, location 23 too: 0, 0 at the top left, where the
@@ -3495,8 +3514,7 @@ static int point_quads(char *vsrc, char *fsrc, char *gsrc, size_t cap)
                  at_value = (size_t)(ps - vsrc) + strlen("gl_PointSize = ");
     if (!insert_at(vsrc, cap, at_size,
                    " vPsz = vec2(xbPsz) * abs(pc.vp) /\n"
-                   "    (2.0 * float(max((pc.flags >> 16) & 255u, 1u)) *\n"
-                   "     vec2((pc.flags & 16384u) != 0u ? 2.0 : 1.0, (pc.flags & 32768u) != 0u ? 2.0 : 1.0));") ||
+                   "    (2.0 * float(max((pc.flags >> 16) & 255u, 1u)) * " HLE_POINT_AA_GLSL ");") ||
         !insert_at(vsrc, cap, at_value, "xbPsz = ") ||
         !insert_at(vsrc, cap, at_decl, "layout(location = 23) out vec2 vPsz;\nfloat xbPsz = 1.0;\n")) {
         return -1;
@@ -3567,8 +3585,8 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
     }
     /* a program's tokens, or push-buffer mode's fixed-function key (ffhw.h) */
     if (uber) {
-    } else if (k->vsh ? !tok || !(hle_ffhw_is(tok, nslots) ? hle_ffhw_glsl(tok, nslots, &k->vk, vsrc, SRC_MAX)
-                                                    : hle_vsh_glsl(tok, nslots, &k->vk, vsrc, SRC_MAX))
+    } else if (k->vsh ? !tok || !(hle_ffhw_is(tok, nslots) ? hle_ffhw_glsl(tok, nslots, &k->vk, pts(k) >= 0, vsrc, SRC_MAX)
+                                                    : hle_vsh_glsl(tok, nslots, &k->vk, pts(k), vsrc, SRC_MAX))
                : !hle_ff_vs_glsl(&k->vs, vsrc, SRC_MAX)) {
         hle_log("xbased-hle-pipe", "vertex shader %016llx: %s", (unsigned long long)k->vsh,
                 tok || !k->vsh ? "translation failed" : "program unknown");
@@ -3703,7 +3721,8 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
             .polygonMode = ((k->topo_class >> 8) & 3) == 1 ? VK_POLYGON_MODE_LINE :
                            ((k->topo_class >> 8) & 3) == 2 ? VK_POLYGON_MODE_POINT :
                            VK_POLYGON_MODE_FILL,
-            .lineWidth = (k->topo_class >> 16) ? (float)(k->topo_class >> 16) / 8.0f : 1.0f };
+            .lineWidth = (k->topo_class & 0xFF) && (k->topo_class >> 16) ? (float)(k->topo_class >> 16) / 8.0f
+                                                                         : 1.0f };
 #ifdef XBASED_DOZEN
         if (gsrc) {
             rs.polygonMode = VK_POLYGON_MODE_FILL;  /* (the quads are points: no fill mode) */
@@ -4909,7 +4928,8 @@ static struct {
     /* this frame's */
     bool on;
     char path[512];
-    int detail;
+    int detail;                 /* the draw to detail; -2 - P: the frame's first of primitive P */
+    bool detail_hit;
     DcDraw *d;
     unsigned n;
     unsigned idx;               /* draws so far since the swap */
@@ -5081,7 +5101,7 @@ static void dc_detail(const HleCmdDraw *c, const PipeKey *k)
     }
     const HleCmdState *s = &g_dr.st;
     fprintf(f, "draw %d of frame %llu: prim %u count %u %s fvf 0x%x vsh %016llx psh %u key %016llx\n",
-            g_dc.detail, (unsigned long long)g_dc.frame, c->prim, c->count,
+            (int)g_dc.idx - 1, (unsigned long long)g_dc.frame, c->prim, c->count,
             c->ib_off != 0xFFFFFFFFu ? "indexed" : "", c->fvf, (unsigned long long)c->vsh, s->psh,
             (unsigned long long)key_hash(k, g_key_bytes));
     fprintf(f, "\nrender states (D3DRS index = value, the set ones):\n");
@@ -5246,6 +5266,7 @@ void hle_draw_devcap_swap(uint64_t swap)
         }
         snprintf(g_dc.path, sizeof(g_dc.path), "%s", g_dc.req_path);
         g_dc.detail = g_dc.req_detail;
+        g_dc.detail_hit = false;
         g_dc.on = true;
         g_dc.n = 0;
         g_dc.frame = swap + 1;
@@ -5346,10 +5367,10 @@ static void fixed_bind(VkCommandBuffer cb, HleFfPush *pc)
     FixedKey k;
     memset(&k, 0, sizeof(k));
     for (unsigned s = 0; s < HLE_FF_STAGES; s++) {
-        uint32_t slot = pc->tex[s] & 0xFFFFu, smp = pc->tex[s] >> 16;
+        uint32_t slot = pc->tex[s] & 0xFFFFu, smp = (pc->tex[s] >> 16) & 0x7FFFu;
         k.img[s] = g_dr.mirror[MIN(slot, HLE_MAX_IMAGES - 1u)];
         k.smp[s] = g_dr.smp[smp < g_dr.nsmp ? smp : 0].s;
-        pc->tex[s] = s | (1u + s) << 16;
+        pc->tex[s] = s | (1u + s) << 16 | (pc->tex[s] & HLE_TEX_NEAREST);
     }
     VkDescriptorSet set = fixed_set(&k);
     if (set && (!g_rec.valid || g_rec.set0 != set)) {
@@ -5599,7 +5620,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         fs->texture = c->tex[st] != 0;
         fs->unset = c->tex_unset >> st & 1;
         fs->alpha_kill = fs->texture && t[TSS_ALPHAKILL] != 0;
-        pc.tex[ki] = slot | sampler_index(t, stage_lod_down(c, st, rt_id), false) << 16;
+        pc.tex[ki] = slot | sampler_index(t, stage_lod_down(c, st, rt_id), false) << 16 | tex_nearest(t);
         k.vs.texcoord[ki] = t[TSS_TEXCOORDINDEX] & 7;
         k.ps.nstages = ki + 1;
         k.vs.ntex = ki + 1;
@@ -5612,7 +5633,8 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         pc.flags = 0;
         for (unsigned st = 0; st < HLE_FF_STAGES; st++) {
             pc.tex[st] = stage_slot(c, st, rt_id, &pc.flags) |
-                         sampler_index(s->tss[st], stage_lod_down(c, st, rt_id), shadow_fmt(c->tex[st]) == 2) << 16;
+                         sampler_index(s->tss[st], stage_lod_down(c, st, rt_id), shadow_fmt(c->tex[st]) == 2) << 16 |
+                         tex_nearest(s->tss[st]);
             k.vs.texcoord[st] = s->tss[st][TSS_TEXCOORDINDEX] & 7;
         }
         k.vs.ntex = HLE_FF_STAGES;
@@ -6018,6 +6040,9 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             k.topo_class |= l8 << 16;
         }
     }
+    if (k.topo_class == 0 && prog) {
+        k.topo_class |= MIN(c->psize, 0x1FFu) << 16;     /* (vsh.c, uber.c: the oPts it starts with) */
+    }
     /* XBASED_HLE_DBGFLAGS (debug): 1 stencil test off, 2 depth test off on
      * stencil-tested draws, 4 polygon offset off, 8 W-buffering off, 16 fog
      * off, 32 culling off */
@@ -6073,10 +6098,20 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     for (unsigned st = 0; st < HLE_TSS_STAGES && !console_tex; st++) {
         console_tex = c->tex[st] && !((c->tex_unset >> st) & 1) && tex_find(c->tex[st]) != NULL;
     }
-    const bool two_d = (rt ? rt->scale : ds->scale) > 1 && console_tex &&
-                       (!ds || s->rs[RS_ZENABLE] == 0 || s->rs[RS_ZFUNC] == 0x207) &&
-                       (prog ? c->flat2d != 0
-                             : rhw || (s->mvp[3] == 0.0f && s->mvp[7] == 0.0f && s->mvp[11] == 0.0f));
+    /* Or a flat pass that reads the target it draws (in its feedback loop
+     * or from the copy before it): its quad moved onto the image's pixels
+     * (HLE_TEXEL_EDGE_GLSL), each pixel read the target 0.44 of a console
+     * pixel on, unsnapped it reads its own. Midtown Madness 3's night
+     * lighting reads its frame's colour and alpha so, depth tested; in the
+     * loop the read fell on pixels the pass had already drawn wherever the
+     * GPU's tiles got there first, and a grid of dark steps lay over the
+     * whole frame above 1x (#561) */
+    const bool flat = prog ? c->flat2d != 0
+                           : rhw || (s->mvp[3] == 0.0f && s->mvp[7] == 0.0f && s->mvp[11] == 0.0f);
+    const bool own_read = rt && ((g_loop_rt && g_loop_rt == rt_id) || (g_snap_cur >= 0 && g_snap_rt == rt_id));
+    const bool two_d = (rt ? rt->scale : ds->scale) > 1 && flat &&
+                       ((console_tex && (!ds || s->rs[RS_ZENABLE] == 0 || s->rs[RS_ZFUNC] == 0x207)) ||
+                        own_read);
     if (s->psh) {
         k.pk.two_d = two_d;
     } else {
@@ -6209,7 +6244,16 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     if (g_dc.on) {
         dc_rec(c, rt_id, ds_id, p ? (us >= 0 ? DC_INTERP : DC_OWN) : pending ? DC_PENDING : DC_FAILED,
                0, &k);
-        if ((int)g_dc.idx - 1 == g_dc.detail) {
+        /* detail -1000 - T: the first draw sampling texture or surface T */
+        const bool by_tex = g_dc.detail <= -1000 &&
+                            (c->tex[0] == (uint32_t)(-1000 - g_dc.detail) ||
+                             c->tex[1] == (uint32_t)(-1000 - g_dc.detail) ||
+                             c->tex[2] == (uint32_t)(-1000 - g_dc.detail) ||
+                             c->tex[3] == (uint32_t)(-1000 - g_dc.detail));
+        if (g_dc.detail >= 0 ? (int)g_dc.idx - 1 == g_dc.detail
+                             : g_dc.detail <= -2 && !g_dc.detail_hit &&
+                                   (g_dc.detail <= -1000 ? by_tex : (int)c->prim == -2 - g_dc.detail)) {
+            g_dc.detail_hit = true;
             dc_detail(c, &k);
         }
     } else if (p && us >= 0) {
@@ -6327,14 +6371,11 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     pc.alpha_ref = (s->rs[RS_ALPHAREF] & 0xFF) / 255.0f;
     memcpy(&pc.fog[3], &rect, 4);       /* (bits: HLE_NVRECT_GLSL) */
     /* the target's scale (point sizes, texel edges) and the scaled linear
-     * surfaces' (stage_slot); antialiased: texel edges as they are (ff.h) */
+     * surfaces' (stage_slot); antialiased: texel edges as they are, points
+     * as wide as the console's pixels (ff.h) */
     pc.flags |= MIN(rs, 255u) << 16 | MIN(g_hle_rscale, 255u) << 24 |
-#ifdef XBASED_DOZEN
                 (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u) |
                 (aax > 1.0f ? HLE_AA_X2_FLAG : 0u) | (aay > 1.0f ? HLE_AA_Y2_FLAG : 0u);
-#else
-                (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u);
-#endif
     if (!g_hvk.caps.bindless) {
         fixed_bind(cb, &pc);            /* the textures a set of the draw's own */
     }

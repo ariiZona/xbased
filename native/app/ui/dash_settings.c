@@ -166,12 +166,27 @@ static void row_signal(List *l)
     }
 }
 
+/* player 1's mouse moving a stick (#255) and how fast. The Xbox has no
+ * keyboard or mouse rows (a controller's only there). */
+static void mouse_rows(List *l)
+{
+#ifdef XBASED_UWP
+    (void)l;
+#else
+    static const char *const mv[] = {"off", "right", "left"};
+    const char *mn[] = {T(S_OFF), T(S_IN_RSTICK), T(S_IN_LSTICK)};
+    opt_choice(l, S_MOUSE_STICK, "mouse.stick", mv, mn, 3, "off");
+    opt_int(l, S_MOUSE_SENS, "mouse.sens", 10, 400, 10, 100, "%");
+#endif
+}
+
 /* V-Sync: on, adaptive (#554: a frame late for its refresh shown at once,
- * torn; on while the beam simulator runs) or off. The Xbox's on or off. */
+ * torn; on while the beam simulator runs) or off. The Xbox has no row: it's
+ * always off there (swapchain.c). */
 static void opt_vsync(List *l)
 {
 #ifdef XBASED_UWP
-    opt_bool(l, S_VSYNC, "vsync", true, false);
+    (void)l;
 #else
     static const char *const vv[] = {"1", "2", "0"};
     const char *vn[] = {T(S_ON), T(S_VSYNC_ADAPTIVE), T(S_OFF)};
@@ -778,11 +793,7 @@ void scr_settings(void)
             opt_choice(&l, S_FACE_LAYOUT, "pad.face", fv, fn, 2, "xbox");
         }
         {
-            /* player 1's mouse moving a stick (#255) and how fast */
-            static const char *const mv[] = {"off", "right", "left"};
-            const char *mn[] = {T(S_OFF), T(S_IN_RSTICK), T(S_IN_LSTICK)};
-            opt_choice(&l, S_MOUSE_STICK, "mouse.stick", mv, mn, 3, "off");
-            opt_int(&l, S_MOUSE_SENS, "mouse.sens", 10, 400, 10, 100, "%");
+            mouse_rows(&l);
             /* the Communicator in player 1's controller (#254: voice=, the core's) */
             opt_bool(&l, S_COMMUNICATOR, "voice", false, false);
             /* a memory unit in it (#533: mu=, the core's), its image in and
@@ -797,13 +808,10 @@ void scr_settings(void)
         /* the keyboard's (a key, Ctrl/Alt/Shift with it if held), then the
          * controller's: Guide with a button, the touchpad or Share, buttons
          * the Xbox controller hasn't (no game means them), or Back with a
-         * button for controllers without Guide */
+         * button for controllers without Guide. The Xbox: the controller's
+         * only. */
+#ifndef XBASED_UWP
         for (int h = 0; h < IM_HOTKEYS; h++) {
-#ifdef XBASED_UWP
-            if (h == IM_HK_FULL) {
-                continue;   /* (the Xbox: always the whole screen) */
-            }
-#endif
             char val[64];
             im_hotkey_name(&D.global, h, val, sizeof(val));
             if (list_row(&l, T(im_hotkey_label(h)), val, NULL)) {
@@ -820,6 +828,7 @@ void scr_settings(void)
                 }
             }
         }
+#endif
         for (int h = 0; h < IM_HOTKEYS; h++) {
 #ifdef XBASED_UWP
             if (h == IM_HK_FULL) {
@@ -830,7 +839,11 @@ void scr_settings(void)
                                                             "full", "fps"};
             char key[24], label[96];
             snprintf(key, sizeof(key), "hkpad.%s", k_names[h]);
+#ifdef XBASED_UWP
+            snprintf(label, sizeof(label), "%s", T(im_hotkey_label(h)));
+#else
             snprintf(label, sizeof(label), "%s  (%s)", T(im_hotkey_label(h)), T(S_HK_PAD));
+#endif
             const char *v = cfg_get(&D.global, key);
             if (!v) {
                 v = im_hkpad_default(h);
@@ -1735,11 +1748,7 @@ void scr_controls(void)
         }
         invert_rows(&l);
         {
-            /* player 1's mouse moving a stick (#255) and how fast */
-            static const char *const mv[] = {"off", "right", "left"};
-            const char *mn[] = {T(S_OFF), T(S_IN_RSTICK), T(S_IN_LSTICK)};
-            opt_choice(&l, S_MOUSE_STICK, "mouse.stick", mv, mn, 3, "off");
-            opt_int(&l, S_MOUSE_SENS, "mouse.sens", 10, 400, 10, 100, "%");
+            mouse_rows(&l);
             /* the Communicator in player 1's controller (#254: voice=, the core's) */
             opt_bool(&l, S_COMMUNICATOR, "voice", false, false);
             opt_bool(&l, S_MEMORY_UNIT, "mu", false, false);    /* (#533) */
@@ -2139,7 +2148,11 @@ void scr_remap(void)
     } else {
         pad_draw_target(W / 2, H * 0.06f, fminf(430, W * 0.44f), D.remap_target);   /* the Duke, it lit (#455) */
     }
+#ifdef XBASED_UWP
+    ui_text(W / 2, H * 0.55f, T(S_PRESS_BUTTON), 28, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER);
+#else
     ui_text(W / 2, H * 0.55f, T(S_PRESS_INPUT), 28, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER);
+#endif
     ui_text(W / 2, H * 0.62f, what, 40, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_CENTER);
     const float left = 6 - (float)(ui_time() - D.remap_since);
     char t[48];
@@ -2160,7 +2173,13 @@ void scr_remap(void)
         return;     /* the press that opened it */
     }
     bool done = left <= 0, cancel = false;
+#ifdef XBASED_UWP
+    const SDL_Keycode k = 0;    /* the Xbox: a controller's buttons only */
+    const int mbutton = 0;
+#else
     const SDL_Keycode k = D.in.key;
+    const int mbutton = D.in.mouse_button;
+#endif
     const bool modifier = k == SDLK_LCTRL || k == SDLK_RCTRL || k == SDLK_LALT || k == SDLK_RALT ||
                           k == SDLK_LSHIFT || k == SDLK_RSHIFT || k == SDLK_LGUI || k == SDLK_RGUI;
     /* in a run, the key or element the last one took isn't this one's: still
@@ -2168,19 +2187,19 @@ void scr_remap(void)
     const int axis = D.in.pad_axis ? 1000 + ((D.in.pad_axis < 0 ? -D.in.pad_axis : D.in.pad_axis) - 1) * 2 +
                                          (D.in.pad_axis < 0)
                                    : 0;
-    if (D.in.key == SDLK_ESCAPE || (hotkey && D.in.pad_button == SDL_GAMEPAD_BUTTON_EAST)) {
+    if (k == SDLK_ESCAPE || (hotkey && D.in.pad_button == SDL_GAMEPAD_BUTTON_EAST)) {
         done = cancel = true;
-    } else if (clearable && (D.in.key == SDLK_DELETE || D.in.pad_button == SDL_GAMEPAD_BUTTON_WEST)) {
+    } else if (clearable && (k == SDLK_DELETE || D.in.pad_button == SDL_GAMEPAD_BUTTON_WEST)) {
         im_clear_hotkey(c, D.remap_target - 1000);
         done = true;
     } else if (hotkey && modifier) {
         /* Ctrl, Alt or Shift: the key that goes with them still to come */
-    } else if (D.in.key && !(run && D.in.key == D.remap_last_key)) {
+    } else if (k && !(run && k == D.remap_last_key)) {
         if (hotkey) {
-            im_set_hotkey(c, D.remap_target - 1000, D.in.key, D.in.mod);
+            im_set_hotkey(c, D.remap_target - 1000, k, D.in.mod);
         } else {
-            im_bind_key(c, D.player, D.remap_target, D.in.key);
-            D.remap_last_key = D.in.key;
+            im_bind_key(c, D.player, D.remap_target, k);
+            D.remap_last_key = k;
             D.remap_last_pad = -1;
         }
         done = true;
@@ -2189,9 +2208,9 @@ void scr_remap(void)
         D.remap_last_pad = 1 + D.in.pad_button;
         D.remap_last_key = 0;
         done = true;
-    } else if (!hotkey && D.in.mouse_button >= SDL_BUTTON_LEFT && D.in.mouse_button <= SDL_BUTTON_X2) {
+    } else if (!hotkey && mbutton >= SDL_BUTTON_LEFT && mbutton <= SDL_BUTTON_X2) {
         /* a mouse button, in the key's place (#255) */
-        const SDL_Keycode mk = (SDL_Keycode)(IM_KEY_MOUSE | (unsigned)D.in.mouse_button);
+        const SDL_Keycode mk = (SDL_Keycode)(IM_KEY_MOUSE | (unsigned)mbutton);
         if (!(run && mk == D.remap_last_key)) {
             im_bind_key(c, D.player, D.remap_target, mk);
             D.remap_last_key = mk;

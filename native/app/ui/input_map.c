@@ -303,10 +303,88 @@ static int device_of(const Config *c, int player)
         return -2;
     }
     if (!strcmp(v, "keyboard")) {
+#ifdef XBASED_UWP
+        return 0;   /* (the Xbox: no keyboard to pick, auto) */
+#else
         return -1;
+#endif
     }
     return !strncmp(v, "pad", 3) ? atoi(v + 3) : 0;
 }
+
+#ifdef XBASED_UWP
+/* The Xbox's controller names come in Windows' test pseudo-language:
+ * "Xbox One Game Controller" with each letter a look-alike (Greek, Cyrillic,
+ * accented Latin). A name whose letters are mostly such look-alikes, all of
+ * them known here, is shown in plain letters. A real name in another
+ * language (most letters plain, or one these don't cover) stays as it is. */
+static char plain_letter(uint32_t c)
+{
+    /* U+00C0..U+017F: Latin-1's and Latin Extended-A's letters, by base */
+    static const char k_latin[] = "AAAAAAACEEEEIIIIDNOOOOO\0OUUUUYPsaaaaaaaceeeeiiiidnooooo\0ouuuuypy"
+                                  "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+    static const struct { uint16_t c; char a; } k_alike[] = {
+        {0x0180, 'b'}, {0x0187, 'C'}, {0x0188, 'c'}, {0x0191, 'F'}, {0x0192, 'f'}, {0x0193, 'G'}, {0x0197, 'I'},
+        {0x0198, 'K'}, {0x0199, 'k'}, {0x019A, 'l'}, {0x019D, 'N'}, {0x019E, 'n'}, {0x019F, 'O'}, {0x01A0, 'O'},
+        {0x01A1, 'o'}, {0x01A4, 'P'}, {0x01A5, 'p'}, {0x01AB, 't'}, {0x01AC, 'T'}, {0x01AD, 't'}, {0x01AE, 'T'},
+        {0x01AF, 'U'}, {0x01B0, 'u'}, {0x01B3, 'Y'}, {0x01B4, 'y'}, {0x01B5, 'Z'}, {0x01B6, 'z'}, {0x01CD, 'A'},
+        {0x01CE, 'a'}, {0x01CF, 'I'}, {0x01D0, 'i'}, {0x01D1, 'O'}, {0x01D2, 'o'}, {0x01D3, 'U'}, {0x01D4, 'u'},
+        {0x01E6, 'G'}, {0x01E7, 'g'}, {0x01E8, 'K'}, {0x01E9, 'k'}, {0x01F4, 'G'}, {0x01F5, 'g'}, {0x01F8, 'N'},
+        {0x01F9, 'n'}, {0x0386, 'A'}, {0x0388, 'E'}, {0x0389, 'H'}, {0x038A, 'I'}, {0x038C, 'O'}, {0x038E, 'Y'},
+        {0x038F, 'O'}, {0x0391, 'A'}, {0x0392, 'B'}, {0x0395, 'E'}, {0x0396, 'Z'}, {0x0397, 'H'}, {0x0399, 'I'},
+        {0x039A, 'K'}, {0x039C, 'M'}, {0x039D, 'N'}, {0x039F, 'O'}, {0x03A1, 'P'}, {0x03A4, 'T'}, {0x03A5, 'Y'},
+        {0x03A7, 'X'}, {0x03A9, 'O'}, {0x03AC, 'a'}, {0x03AD, 'e'}, {0x03AE, 'n'}, {0x03AF, 'i'}, {0x03B1, 'a'},
+        {0x03B2, 'b'}, {0x03B3, 'y'}, {0x03B4, 'd'}, {0x03B5, 'e'}, {0x03B7, 'n'}, {0x03B9, 'i'}, {0x03BA, 'k'},
+        {0x03BD, 'v'}, {0x03BF, 'o'}, {0x03C0, 'n'}, {0x03C1, 'p'}, {0x03C3, 'o'}, {0x03C4, 't'}, {0x03C5, 'u'},
+        {0x03C7, 'X'}, {0x03C9, 'w'}, {0x03CC, 'o'}, {0x03CD, 'u'}, {0x03CE, 'w'}, {0x0400, 'E'}, {0x0401, 'E'},
+        {0x0405, 'S'}, {0x0406, 'I'}, {0x0407, 'I'}, {0x0408, 'J'}, {0x0410, 'A'}, {0x0412, 'B'}, {0x0415, 'E'},
+        {0x0416, 'X'}, {0x041A, 'K'}, {0x041C, 'M'}, {0x041D, 'H'}, {0x041E, 'O'}, {0x0420, 'P'}, {0x0421, 'C'},
+        {0x0422, 'T'}, {0x0423, 'Y'}, {0x0425, 'X'}, {0x042C, 'b'}, {0x0430, 'a'}, {0x0432, 'b'}, {0x0435, 'e'},
+        {0x0436, 'x'}, {0x043A, 'k'}, {0x043C, 'm'}, {0x043D, 'h'}, {0x043E, 'o'}, {0x043F, 'n'}, {0x0440, 'p'},
+        {0x0441, 'c'}, {0x0442, 't'}, {0x0443, 'y'}, {0x0445, 'x'}, {0x044C, 'b'}, {0x0450, 'e'}, {0x0451, 'e'},
+        {0x0455, 's'}, {0x0456, 'i'}, {0x0457, 'i'}, {0x0458, 'j'}, {0x1F70, 'a'}, {0x1F71, 'a'}, {0x1F72, 'e'},
+        {0x1F73, 'e'}, {0x1F74, 'n'}, {0x1F75, 'n'}, {0x1F76, 'i'}, {0x1F77, 'i'}, {0x1F78, 'o'}, {0x1F79, 'o'},
+        {0x1F7A, 'u'}, {0x1F7B, 'u'}, {0x1F7C, 'w'}, {0x1F7D, 'w'}, {0x2126, 'O'},
+    };
+    if (c >= 0xC0 && c <= 0x17F) {
+        return k_latin[c - 0xC0];
+    }
+    for (size_t i = 0; i < sizeof(k_alike) / sizeof(k_alike[0]); i++) {
+        if (k_alike[i].c == c) {
+            return k_alike[i].a;
+        }
+    }
+    return 0;
+}
+
+static const char *plain_name(const char *in, char *out, size_t n)
+{
+    size_t o = 0;
+    int letters = 0, alike = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && o + 1 < n;) {
+        uint32_t c = *p++;
+        int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+        if (c >= 0x80) {
+            c &= more == 3 ? 7 : more == 2 ? 15 : 31;
+            for (; more && (*p & 0xC0) == 0x80; more--) {
+                c = c << 6 | (*p++ & 63);
+            }
+            const char a = plain_letter(c);
+            if (!a) {
+                return in;      /* a letter none of these: a real name */
+            }
+            out[o++] = a;
+            letters++;
+            alike++;
+        } else {
+            out[o++] = (char)c;
+            letters += (c | 32) >= 'a' && (c | 32) <= 'z';
+        }
+    }
+    out[o] = 0;
+    return alike * 2 >= letters && alike ? out : in;
+}
+#endif
 
 void im_device_name(const Config *c, int player, char *out, size_t n)
 {
@@ -321,6 +399,10 @@ void im_device_name(const Config *c, int player, char *out, size_t n)
         int cnt = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&cnt);
         const char *nm = ids && d <= cnt ? SDL_GetGamepadNameForID(ids[d - 1]) : NULL;
+#ifdef XBASED_UWP
+        char plain[128];
+        nm = nm ? plain_name(nm, plain, sizeof(plain)) : NULL;
+#endif
         snprintf(out, n, "%d: %s", d, nm ? nm : "-");
         SDL_free(ids);
     }
@@ -330,21 +412,26 @@ void im_cycle_device(Config *c, int player, int delta)
 {
     int cnt = 0;
     SDL_free(SDL_GetGamepads(&cnt));
-    /* auto, keyboard, pad1..padN, none */
-    const int slots = cnt + 3;
+    /* auto, keyboard, pad1..padN, none (the Xbox: no keyboard) */
+#ifdef XBASED_UWP
+    const int kb = 0;
+#else
+    const int kb = 1;
+#endif
+    const int slots = cnt + 2 + kb;
     const int d = device_of(c, player);
-    int pos = d == 0 ? 0 : d == -1 ? 1 : d == -2 ? slots - 1 : 1 + d;
+    int pos = d == 0 ? 0 : d == -1 ? 1 : d == -2 ? slots - 1 : kb + d;
     pos = (pos + delta + slots) % slots;
     char k[16], v[16];
     snprintf(k, sizeof(k), "pad.p%d", player + 1);
     if (pos == 0) {
         snprintf(v, sizeof(v), "auto");
-    } else if (pos == 1) {
+    } else if (kb && pos == 1) {
         snprintf(v, sizeof(v), "keyboard");
     } else if (pos == slots - 1) {
         snprintf(v, sizeof(v), "none");
     } else {
-        snprintf(v, sizeof(v), "pad%d", pos - 1);
+        snprintf(v, sizeof(v), "pad%d", pos - kb);
     }
     cfg_set(c, k, v);
 }

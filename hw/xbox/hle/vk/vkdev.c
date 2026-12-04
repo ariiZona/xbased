@@ -827,7 +827,7 @@ int hle_vk_init(void)
             c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->vk13,
             c->dyn_render, c->sync2, c->eds1, c->eds2, c->bindless, c->depth_clamp);
 #endif
-    hle_quirks_init(v->phys);           /* what this driver needs worked around */
+    hle_quirks_init(v->phys, c->legacy_vattr); /* what this driver needs worked around */
     hle_drvcrash_init(v->phys);         /* pipelines that crashed it before (drvcrash.h) */
     return 0;
 }

@@ -251,7 +251,10 @@ static void cmd_vis_end(const HleCmdVis *c)
     p->index = c->index;
     HleVkSurf *vrt = hle_surf_get(g_back.rt);
     uint32_t vsc = vrt ? vrt->scale : g_hle_rscale;
-    p->div = MAX(c->div, 1u) * vsc * vsc;               /* guest pixels */
+    /* the console's samples: an antialiased target's 2 or 4 a pixel, as
+     * many as it has of its own (Juiced lets the sun glare only near the
+     * 1024 its 16 pixel point covers in 2 x 2, #547) */
+    p->div = vsc * vsc;
     p->report = c->report;
     p->expect = c->expect;
     p->nparts = g_vis.nparts;

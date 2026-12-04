@@ -136,6 +136,9 @@ void hle_surf_sample_views(HleVkSurf *s, VkImageView *view, VkImageView *cube);
  * target's as A8 or AL8 do: a view with its channels reordered;
  * VK_NULL_HANDLE when s is no such target. */
 VkImageView hle_surf_order_view(HleVkSurf *s, uint32_t ord);
+/* s is L16 (a depth buffer's halves, zread): R8G8, the low byte red,
+ * sampled as the NV2A's Y16 (1, high, low, 1). */
+bool hle_surf_l16(const HleVkSurf *s);
 /* s's format has no alpha (X8R8G8B8, X1R5G5B5): sampled, its alpha is 1
  * whatever passes on it wrote there (its sampled views say so). */
 bool hle_surf_x_alpha(const HleVkSurf *s);

@@ -102,7 +102,7 @@
 #define SENT_SLOTS (2 * MAX_SENT)
 
 #define MAX_OBJS 128
-#define MAX_ZREADS 8
+#define MAX_ZREADS 16
 #define SCAN_IDLE_NS 100000000              /* nothing presented this long: the title isn't flipping */
 #define SCAN_NOFLIP_NS 8000000              /* ... one that hasn't flipped for NOFLIP_NS: each vblank */
 #define NOFLIP_NS 500000000
@@ -182,6 +182,14 @@ typedef struct PbObj {
     uint32_t mem_pitch;                 /* a swizzled target's memory as its last draw or clear
                                            left it: written through a linear view of it (object_view),
                                            that view's rows of this pitch; 0 its own order */
+    /* a depth buffer whose memory vertex arrays read (vb_land_depth) */
+    bool z_vread;
+    uint64_t z_landed;                  /* the written its words landed for, or found older than the
+                                           memory at (0: none) */
+    uint64_t z_sum;                     /* its inner pages' writes reported at its last bind, the
+                                           pages cleaned then (z_sum_ok): more since, the CPU wrote
+                                           there after it */
+    bool z_sum_ok;
 } PbObj;
 
 /* A texture the stage registers described: the back end's image of it,
@@ -225,7 +233,9 @@ static struct {
     struct {
         uint32_t id, src, pa, w, h, pitch, xfmt;
         uint64_t edge_hash[2];          /* the memory's bytes on its first and last page */
+        uint64_t used;                  /* zr_clock at its last read */
     } zr[MAX_ZREADS];
+    uint64_t zr_clock;
     uint64_t zr_uploads;                /* CPU-written zread memory uploaded (debug) */
     unsigned nzr;
     uint32_t next_id;
@@ -1183,6 +1193,31 @@ static bool obj_freed(const PbObj *o)
     return true;
 }
 
+/* A depth buffer's inner pages' writes reported (its first and last may be
+ * shared with other data; 0 for two pages or less) */
+static uint64_t z_inner_sum(const PbObj *o)
+{
+    const uint32_t len = obj_bytes(o);
+    if (!len || (o->d.pa >> 12) + 2 > (o->d.pa + len - 1) >> 12) {
+        return 0;
+    }
+    uint32_t w0, wl;
+    const uint64_t sum = hle_mem_wseq_sum(o->d.pa, len, &w0, &wl);
+    return sum - w0 - wl;
+}
+
+/* A depth buffer vertex arrays read is bound: its pages cleaned (a CPU write
+ * to them is reported from now) and their count taken (vb_land_depth) */
+static void z_snap(PbObj *o)
+{
+    const uint32_t len = obj_bytes(o);
+    if (len) {
+        (void)hle_mem_written(o->d.pa, len);
+    }
+    o->z_sum = z_inner_sum(o);
+    o->z_sum_ok = true;
+}
+
 /* A landing of o's image was queued: freed meanwhile (the count is read
  * after the queueing, the free counts before it drops the queued ones, so
  * one of the two sees the other), it is dropped. */
@@ -1671,6 +1706,9 @@ static void sync_rt(void)
         if (g_pd.objs[i].id == rt || g_pd.objs[i].id == ds) {
             g_pd.objs[i].bound = g_pd.binds;
             g_pd.objs[i].used = g_pd.swaps;
+            if (g_pd.objs[i].id == ds && g_pd.objs[i].z_vread) {
+                z_snap(&g_pd.objs[i]);
+            }
         }
     }
     if (ds && ds != g_pd.ds) {
@@ -3624,7 +3662,17 @@ static uint32_t zread(uint32_t pa, uint32_t w, uint32_t h, uint32_t pitch, const
     const bool fresh = i == g_pd.nzr;
     if (fresh) {
         if (g_pd.nzr == MAX_ZREADS) {
-            i = (unsigned)(g_pd.binds % MAX_ZREADS);  /* one replaced */
+            /* the one read longest ago replaced. Forza Motorsport's later
+             * build reads 14 of its depth buffers this way over a career;
+             * replaced in turn as targets were bound, the two each frame
+             * reads were made anew at each read (3400 times in a session):
+             * converted or uploaded again each time */
+            i = 0;
+            for (unsigned k = 1; k < g_pd.nzr; k++) {
+                if (g_pd.zr[k].used < g_pd.zr[i].used) {
+                    i = k;
+                }
+            }
             HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
             x->after = 0;
             x->id = g_pd.zr[i].id;
@@ -3668,6 +3716,7 @@ static uint32_t zread(uint32_t pa, uint32_t w, uint32_t h, uint32_t pitch, const
         }
     }
     g_pd.zr[i].src = src->id;
+    g_pd.zr[i].used = ++g_pd.zr_clock;
     HleCmdZRead *z = begin(HLE_OP_ZREAD, sizeof(*z));
     z->dst = g_pd.zr[i].id;
     z->src = src->id;
@@ -4309,7 +4358,6 @@ bool hle_pbd_vis_report(uint32_t pa)
     g_pd.vis_open = false;
     HleCmdVis *c = begin(HLE_OP_VIS_END, sizeof(*c));
     c->index = HLE_VIS_NO_INDEX;
-    c->div = MAX(g_pd.aa_x, 1u) * MAX(g_pd.aa_y, 1u);
     c->report = pa;
     c->pad = 0;
     c->expect = hle_fe_last_value() + 1;
@@ -5266,6 +5314,12 @@ static void emit(HleCmdDraw *d)
     state();
     uint32_t zf = (R(NV097_SET_SURFACE_FORMAT) >> 4) & 0xF;
     d->vsh = ff ? ff_program() : prog;
+    /* A program's points are SET_POINT_SIZE wide unless point parameters
+     * are on (as xemu reads the NV2A); a program writing oPts keeps its
+     * own. Juiced tests the sun's visibility with a 16 pixel point from a
+     * program writing none: drawn one pixel wide, it counted under one
+     * pixel at any scale and the sun never glared (#547). */
+    d->psize = !ff && d->prim == 0 && !(R(0x0318) & 1) && (R(0x043C) & 0x1FFu) > 8 ? R(0x043C) & 0x1FFu : 0;
     d->flat2d = flat2d(ff);
     d->fog_carry_on = 0;
     if (!ff) {
@@ -7210,24 +7264,25 @@ static void vb_drawn_mark(uint32_t pa, uint32_t len)
  * into its memory for vertex arrays read there: its image converted to
  * them (zread, a 32-bit linear colour image over the same memory) and that
  * read back, once per write of the depth buffer; the landing's value (0:
- * none needed or possible). */
-static struct {
-    uint32_t id;
-    uint64_t written;
-} g_vb_z[8];
-static unsigned g_vb_z_next;
-
-static uint64_t vb_land_depth(const PbObj *x)
+ * none needed or possible). Only while the depth buffer is the memory's
+ * last writer: bound in this frame or the one before, and the CPU hasn't
+ * written its pages since its last bind (z_snap). Forza Motorsport's later
+ * build reads vertex arrays where 14 of its depth buffers were over a
+ * career; with the landed ones kept in a table of 8, a buffer that fell out
+ * of it had its old words landed again over what the title wrote there
+ * since. */
+static uint64_t vb_land_depth(PbObj *x)
 {
     if ((x->d.xfmt != HLE_XFMT_D24S8 && x->d.xfmt != HLE_XFMT_LIN_D24S8) || x == g_pd.ds_obj || obj_freed(x)) {
         return 0;
     }
-    unsigned k = 0;
-    while (k < ARRAY_SIZE(g_vb_z) && g_vb_z[k].id != x->id) {
-        k++;
+    if (x->z_landed == x->written) {
+        return 0;                           /* this write landed already, or the memory was newer */
     }
-    if (k < ARRAY_SIZE(g_vb_z) && g_vb_z[k].written == x->written) {
-        return 0;                           /* this write landed already */
+    x->z_vread = true;
+    if (g_pd.swaps - x->used > 1 || (x->z_sum_ok && z_inner_sum(x) != x->z_sum)) {
+        x->z_landed = x->written;           /* the memory is the title's since */
+        return 0;
     }
     uint8_t map[4];
     if (!hle_res_zread_map(HLE_XFMT_LIN_A8R8G8B8, map)) {
@@ -7254,11 +7309,7 @@ static uint64_t vb_land_depth(const PbObj *x)
     hle_barrier_arm(x->d.pa, len, v);
     hle_fe_commit();
     wb_note(x->d.pa, len, v);
-    if (k == ARRAY_SIZE(g_vb_z)) {
-        k = g_vb_z_next++ % ARRAY_SIZE(g_vb_z);
-        g_vb_z[k].id = x->id;
-    }
-    g_vb_z[k].written = x->written;
+    x->z_landed = x->written;
     return v;
 }
 

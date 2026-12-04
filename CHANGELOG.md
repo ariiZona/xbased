@@ -1,5 +1,46 @@
 # xbased changelog
 
+## 1.2.31 (2026-12)
+
+### Xbox Series X|S
+- Vertical sync is always off on the Xbox, and its setting is gone. The
+  console shows whole frames on its own, so the picture doesn't tear, and
+  sync only added input lag there.
+- The keyboard and mouse settings are hidden on the Xbox. There's no
+  keyboard in the players' device list, the controller map shows no key
+  names, the mouse stick rows and keyboard shortcuts are gone, and
+  remapping takes controller buttons only.
+- Controller names show in plain letters. The console hands them over in a
+  Windows test language that swaps letters for Greek and Cyrillic
+  look-alikes.
+
+### Fixes
+- The icons in Jet Set Radio Future's Graffiti menu were missing (#572).
+  The game draws each icon and then its tile a tiny step behind it, and
+  the depth worked out on the computer's GPU put the tile level with the
+  icon or in front of it. Vertex programs now round their dot products
+  once, as the console's GPU does, and every vertex lands at exactly the
+  depth its program wrote.
+- Sonic Heroes' text had a thin bar beside some letters, and its message
+  boxes had ticks where their border pieces meet (#566). Pixels right on
+  the edge of a texel read the one before it. Textures with point
+  filtering now read the right texel.
+- The sun and the street lights in Juiced didn't glare (#547). The game
+  draws small points to check how much of each light can be seen, and
+  they were drawn too small and counted fewer pixels than the console
+  counts, so every light came out hidden. Points now take the size the
+  game sets, and the counts match the console's.
+- Midtown Madness 3 showed a grid pattern over the screen above 1x
+  internal resolution, and the headlights lit a patch off to the side of
+  the car (#561). The headlights now light the road around and in front of
+  the car, as on a real Xbox.
+- On Linux with AMD's RADV driver, vertex data at addresses the GPU can't
+  normally read is fetched by the driver itself when it supports that,
+  without the aligned copy made for AMD's Windows driver.
+- xbased keeps up to 16 of the depth buffers a game reads as textures, up
+  from 8, and copies a depth buffer under vertex data that shares its
+  memory only while it's still the last thing written there.
+
 ## 1.2.30 (2026-12)
 
 ### New

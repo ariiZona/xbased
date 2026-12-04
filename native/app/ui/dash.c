@@ -1570,10 +1570,8 @@ static const struct {
     {S_DOWNSAMPLE, S_H_DOWNSAMPLE, HELP_NOW},
     {S_CRT, S_H_CRT, HELP_NOW}, {S_SIGNAL, S_H_SIGNAL, HELP_NOW}, {S_FULLSCREEN, S_H_FULLSCREEN, HELP_NOW},
     {S_SHOW_FPS, S_H_SHOW_FPS, HELP_NOW},
-#ifdef XBASED_UWP
-    {S_VSYNC, S_H_VSYNC, HELP_NOW},
-#else
-    {S_VSYNC, S_H_VSYNC_MODES, HELP_NOW},   /* (adaptive's too) */
+#ifndef XBASED_UWP
+    {S_VSYNC, S_H_VSYNC_MODES, HELP_NOW},   /* (adaptive's too; the Xbox has no row) */
 #endif
     {S_FSRATE, S_H_FSRATE, HELP_NOW},
     {S_MAXFPS, S_H_MAXFPS, HELP_ON_RESUME}, {S_AUDIO_OUTPUT, S_H_AUDIO_OUT, HELP_NEXT_START},

@@ -566,6 +566,7 @@ static void monitor_init(MCPXAPUState *d)
     d->monitor.queued_bytes_low = 0;
     d->monitor.queued_bytes_high = 0;
 
+    apu_out_fit_channels();
     int fifo_frames = getenv_int_clamped("NC_APU_FIFO_FRAMES", 3, 128, 48);
     int audio_samples = getenv_int_clamped("NC_APU_SAMPLES", 256, 4096, APU_SAMPLES_DEFAULT);
     int fifo_frame_bytes = g_apu_out_channels == 6 ? (int)sizeof(g_apu_frame6) : (int)sizeof(d->monitor.frame_buf);

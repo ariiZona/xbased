@@ -25,6 +25,9 @@ typedef struct NcMmioDev {
     uint64_t (*read)(void *opaque, uint32_t off, unsigned size);
     void (*write)(void *opaque, uint32_t off, uint64_t value, unsigned size);
     void *opaque;
+    /* optional: false while the guest's own mapping has the address (its
+     * access then runs as one to memory) */
+    bool (*owns)(void *opaque, uint32_t off);
 } NcMmioDev;
 
 void nc_mmio_register(const NcMmioDev *dev);

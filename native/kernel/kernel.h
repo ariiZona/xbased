@@ -353,6 +353,8 @@ void nc_paging_flush(NcKernel *k);
 /* A guest access to va faulted (from the host fault handler): true if the
  * title's page tables map it (now applied; the access can run again). */
 bool nc_paging_fault(NcKernel *k, uint32_t va);
+/* The page tables' self-map at 0xC0000000, read from the guest mapping (at start). */
+void nc_paging_init(NcKernel *k);
 /* " ret ret ...": up to six return addresses up the guest's EBP frames. */
 void nc_kernel_frame_chain(NcKernel *k, NcFrame *f, char *buf, size_t len);
 

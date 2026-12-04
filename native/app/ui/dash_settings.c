@@ -166,6 +166,19 @@ static void row_signal(List *l)
     }
 }
 
+/* V-Sync: on, adaptive (#554: a frame late for its refresh shown at once,
+ * torn; on while the beam simulator runs) or off. The Xbox's on or off. */
+static void opt_vsync(List *l)
+{
+#ifdef XBASED_UWP
+    opt_bool(l, S_VSYNC, "vsync", true, false);
+#else
+    static const char *const vv[] = {"1", "2", "0"};
+    const char *vn[] = {T(S_ON), T(S_VSYNC_ADAPTIVE), T(S_OFF)};
+    opt_choice(l, S_VSYNC, "vsync", vv, vn, 3, "1");
+#endif
+}
+
 static void rows_video(List *l)
 {
     static const char *const sv[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
@@ -225,6 +238,17 @@ static void rows_pal(List *l)
     static const char *const pv[] = {"1", "0"};
     static const char *const pn[] = {"60 Hz", "50 Hz"};
     opt_choice(l, S_PAL_GAMES, "pal60", pv, pn, 2, "1");
+}
+
+/* The controllers' vibration: off, or how strong (#543); "1" is the full
+ * strength the games ask for (the on of before), above it a weak rumble
+ * comes through harder, up to what the motors can do. A game's over the
+ * global one. */
+static void row_rumble(List *l)
+{
+    static const char *const rv[] = {"0", "25", "50", "75", "1", "125", "150", "200", "300"};
+    const char *rn[] = {T(S_OFF), "25%", "50%", "75%", "100%", "125%", "150%", "200%", "300%"};
+    opt_choice(l, S_RUMBLE, "rumble", rv, rn, 9, "1");
 }
 
 /* the console's memory: 64 MiB, or a debug kit's 128 for the betas and
@@ -463,6 +487,7 @@ void scr_settings(void)
     draw_header(T(S_SETTINGS), NULL);
     static const enum UiStr tabs[] = {S_VIDEO, S_AUDIO, S_SYSTEM, S_INTERFACE, S_CONTROLS, S_HOTKEYS};
     D.editing_game = false;
+    dash_import_poll();     /* (a memory unit's image: the toast once it's done) */
     tab_bar(tabs, 6);
     List l;
     /* the rows end above the selected one's help (dash_help) */
@@ -477,7 +502,7 @@ void scr_settings(void)
         opt_bool(&l, S_FULLSCREEN, "fullscreen", true, true);   /* (the Xbox: always) */
 #endif
         opt_bool(&l, S_SHOW_FPS, "showfps", false, false);
-        opt_bool(&l, S_VSYNC, "vsync", true, false);
+        opt_vsync(&l);
         {
             /* full screen at the panel's highest refresh a multiple of 60
              * Hz (win_main.c fs_mode), and the limit of the games set to
@@ -743,7 +768,7 @@ void scr_settings(void)
             }
         }
         opt_int(&l, S_PRESS_AMOUNT, "press.amount", 10, 90, 5, 50, "%");   /* the pressure modifier's (#420) */
-        opt_bool(&l, S_RUMBLE, "rumble", true, false);
+        row_rumble(&l);
         opt_bool(&l, S_PAUSE_DC, "pad.dcpause", true, false);  /* the game's menu as a player's pad goes (win_main.c) */
         {
             /* the face buttons as the controller prints them: a Nintendo
@@ -760,6 +785,12 @@ void scr_settings(void)
             opt_int(&l, S_MOUSE_SENS, "mouse.sens", 10, 400, 10, 100, "%");
             /* the Communicator in player 1's controller (#254: voice=, the core's) */
             opt_bool(&l, S_COMMUNICATOR, "voice", false, false);
+            /* a memory unit in it (#533: mu=, the core's), its image in and
+             * out while no game has it */
+            opt_bool(&l, S_MEMORY_UNIT, "mu", false, false);
+            if (D.stack[0] != SCR_INGAME) {
+                dash_mu_rows(&l);
+            }
         }
         break;
     case 5:
@@ -882,7 +913,7 @@ void scr_game_settings(void)
     case 0:
         rows_video(&l);
         opt_bool(&l, S_SHOW_FPS, "showfps", false, false);
-        opt_bool(&l, S_VSYNC, "vsync", true, false);
+        opt_vsync(&l);
         {
             /* the limit when this game's frame rate is unlocked (Mods & patches) */
 #ifdef XBASED_UWP
@@ -1711,6 +1742,7 @@ void scr_controls(void)
             opt_int(&l, S_MOUSE_SENS, "mouse.sens", 10, 400, 10, 100, "%");
             /* the Communicator in player 1's controller (#254: voice=, the core's) */
             opt_bool(&l, S_COMMUNICATOR, "voice", false, false);
+            opt_bool(&l, S_MEMORY_UNIT, "mu", false, false);    /* (#533) */
         }
 
         const Config *tc = cfg_get(&D.game, "trigger.deadzone") ? &D.game : &D.global;
@@ -1727,6 +1759,7 @@ void scr_controls(void)
             dash_push(SCR_TRIGGERS);
         }
         opt_int(&l, S_PRESS_AMOUNT, "press.amount", 10, 90, 5, 50, "%");   /* the pressure modifier's (#420) */
+        row_rumble(&l);
         const bool custom = cfg_bool(&D.game, "map.custom", false);
         if (list_row(&l, T(S_CUSTOM_CONTROLS), custom ? T(S_ON) : T(S_OFF), NULL)) {
             if (custom) {

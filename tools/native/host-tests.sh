@@ -89,9 +89,9 @@ else
 fi
 # the USB stack: a host driver's enumeration of the hubs and a gamepad, a report and rumble
 if [ "$PLAT" = win ]; then
-  build usb_test -g -fsanitize=address -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00     -I. -Inative/compat/win/include -include nc_win_posix.h "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/usb/sdl_stub.c native/dev/usb.c     native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/state/state.c native/core/props.c native/compat/win/win.c -lz -lws2_32 -liphlpapi     -lwinmm -lbcrypt -lsynchronization -lpthread
+  build usb_test -g -fsanitize=address -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00     -I. -Inative/compat/win/include -include nc_win_posix.h "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/usb/sdl_stub.c native/dev/usb.c     native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/dev/xmu.c native/state/state.c native/core/props.c native/compat/win/win.c -lz -lws2_32 -liphlpapi     -lwinmm -lbcrypt -lsynchronization -lpthread
 else
-  build usb_test -g -fsanitize=address -D_GNU_SOURCE -I. -Inative/compat/linux/include "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/usb/sdl_stub.c     native/dev/usb.c native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/state/state.c native/core/props.c -lz -lpthread
+  build usb_test -g -fsanitize=address -D_GNU_SOURCE -I. -Inative/compat/linux/include "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/usb/sdl_stub.c     native/dev/usb.c native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/dev/xmu.c native/state/state.c native/core/props.c -lz -lpthread
 fi
 # the kernel's dispatch of processor exceptions to a title's handlers
 if [ "$PLAT" = win ]; then

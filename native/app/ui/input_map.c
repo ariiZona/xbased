@@ -218,12 +218,56 @@ void im_unbind(Config *c, int player, int input)
     store(c, player, input, SDLK_UNKNOWN, 0);
 }
 
+/* ---- the buttons' modes (#543): "mode.p1.a=toggle|hold", with the mapping */
+
+static const char *const k_mode_name[IM_MODE_COUNT] = {"normal", "toggle", "hold"};
+
+static void mode_key(int player, int input, char *out, size_t n)
+{
+    snprintf(out, n, "mode.p%d.%s", player + 1, k_name[input]);
+}
+
+int im_mode(const Config *c, int player, int input)
+{
+    if (input < 0 || input >= IM_MODES) {
+        return IM_MODE_NORMAL;
+    }
+    char k[48];
+    mode_key(player, input, k, sizeof(k));
+    const char *v = cfg_get(c, k);
+    for (int i = 1; v && i < IM_MODE_COUNT; i++) {
+        if (!strcmp(v, k_mode_name[i])) {
+            return i;
+        }
+    }
+    return IM_MODE_NORMAL;
+}
+
+void im_cycle_mode(Config *c, int player, int input, int delta)
+{
+    if (input < 0 || input >= IM_MODES) {
+        return;
+    }
+    const int m = (im_mode(c, player, input) + (delta < 0 ? IM_MODE_COUNT - 1 : 1)) % IM_MODE_COUNT;
+    char k[48];
+    mode_key(player, input, k, sizeof(k));
+    if (m == IM_MODE_NORMAL) {
+        cfg_unset(c, k);
+    } else {
+        cfg_set(c, k, k_mode_name[m]);
+    }
+}
+
 void im_clear_map(Config *c, int player)
 {
     for (int i = 0; i < IM_INPUTS; i++) {
         char k[48];
         map_key(player, i, k, sizeof(k));
         cfg_unset(c, k);
+        if (i < IM_MODES) {
+            mode_key(player, i, k, sizeof(k));
+            cfg_unset(c, k);
+        }
     }
 }
 
@@ -234,6 +278,16 @@ void im_copy_map(Config *to, const Config *from, int player)
         int p;
         parse(from, player, i, &k, &p);
         store(to, player, i, k, p);
+        if (i < IM_MODES) {
+            char mk[48];
+            mode_key(player, i, mk, sizeof(mk));
+            const int m = im_mode(from, player, i);
+            if (m == IM_MODE_NORMAL) {
+                cfg_unset(to, mk);
+            } else {
+                cfg_set(to, mk, k_mode_name[m]);
+            }
+        }
     }
 }
 
@@ -484,6 +538,9 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
         for (int i = 0; i < IM_INPUTS; i++) {
             parse(custom ? game : global, p, i, &m->key[p][i], &m->pad[p][i]);
         }
+        for (int i = 0; i < IM_MODES; i++) {
+            m->mode[p][i] = (uint8_t)im_mode(custom ? game : global, p, i);
+        }
     }
     for (int h = 0; h < IM_HOTKEYS; h++) {
         char k[24];
@@ -513,7 +570,14 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
     m->trigger_full = cfg_int(tf, "trigger.full", 100) / 100.0f;
     const Config *pa = game && cfg_get(game, "press.amount") ? game : global;
     m->press_amount = cfg_int(pa, "press.amount", 50) / 100.0f;
-    m->rumble = cfg_bool(global, "rumble", true);
+    /* rumble: on (1), off (0) or its strength in percent (#543), the game's
+     * over the global */
+    const Config *rc = game && cfg_get(game, "rumble") ? game : global;
+    const char *rv = cfg_get(rc, "rumble");
+    m->rumble = cfg_bool(rc, "rumble", true);
+    m->rumble_gain = !m->rumble ? 0.0f : !rv || !strcmp(rv, "1") || !strcmp(rv, "on") || !strcmp(rv, "true")
+                                             ? 1.0f
+                                             : SDL_clamp(atoi(rv), 0, 300) / 100.0f;
     m->dc_pause = cfg_bool(global, "pad.dcpause", true);
     im_set_face(global);
     const Config *ms = game && cfg_get(game, "mouse.stick") ? game : global;
@@ -788,4 +852,91 @@ void im_read_mouse(const ImMap *m, int p, const bool *keys, SDL_Gamepad *pad, bo
         *sx = (int16_t)((inv & 1 ? -mx : mx) * 32767);
         *sy = (int16_t)((inv & 2 ? -my : my) * 32767);
     }
+}
+
+/* ---- the modes at play (#543) ---------------------------------------------------- */
+
+/* A held button's taps: down this long, then up as long before the next,
+ * so a game reading its pad at 30 or even 20 a second sees each one. */
+#define TAP_MS 70
+
+typedef struct ModeState {
+    bool phys;          /* the button as pressed */
+    bool latched;       /* toggle: held for the game */
+    uint8_t taps;       /* hold: taps to give */
+    bool tap_down;      /* ... the one being given, down (else the gap after it) */
+    uint64_t tap_at;    /* ... since */
+} ModeState;
+static ModeState g_mode[4][IM_MODES];
+
+/* the button's state in io: pressed (analog past a light press, a bit set),
+ * with some slack on the way up so a press held at the edge doesn't flicker */
+/* (Start, Back, the sticks' clicks and the d-pad: ImPad's bits) */
+static const int k_mode_bit[IM_MODES] = {-1, -1, -1, -1, -1, -1, -1, -1, 4, 5, 6, 7, 0, 1, 2, 3};
+
+static bool mode_pressed(const ImPad *io, int input, bool was)
+{
+    if (input < 8) {
+        return io->analog[input] > (was ? 12 : 30);
+    }
+    return (io->buttons >> k_mode_bit[input]) & 1;
+}
+
+static void mode_set(ImPad *io, int input, bool down)
+{
+    if (input < 8) {
+        io->analog[input] = down ? 255 : 0;
+    } else if (down) {
+        io->buttons |= (uint16_t)(1u << k_mode_bit[input]);
+    } else {
+        io->buttons &= (uint16_t)~(1u << k_mode_bit[input]);
+    }
+}
+
+void im_apply_modes(const ImMap *m, int p, ImPad *io, uint64_t now_ms)
+{
+    if (p < 0 || p > 3) {
+        return;
+    }
+    for (int i = 0; i < IM_MODES; i++) {
+        const int mode = m->mode[p][i];
+        ModeState *s = &g_mode[p][i];
+        const bool down = mode_pressed(io, i, s->phys);
+        const bool pressed = down && !s->phys, released = !down && s->phys;
+        s->phys = down;
+        if (mode == IM_MODE_TOGGLE) {
+            s->taps = 0;
+            if (pressed) {
+                s->latched = !s->latched;
+            }
+            mode_set(io, i, s->latched);
+            continue;
+        }
+        s->latched = false;
+        if (mode != IM_MODE_HOLD) {
+            s->taps = 0;
+            continue;
+        }
+        if ((pressed || released) && s->taps < 4) {
+            s->taps++;
+        }
+        if (s->taps && !s->tap_down && now_ms - s->tap_at >= TAP_MS) {
+            s->tap_down = true;     /* the next tap */
+            s->tap_at = now_ms;
+        } else if (s->tap_down && now_ms - s->tap_at >= TAP_MS) {
+            s->tap_down = false;    /* its gap */
+            s->tap_at = now_ms;
+            s->taps--;
+        }
+        mode_set(io, i, s->tap_down);
+    }
+}
+
+uint16_t im_rumble(const ImMap *m, uint16_t v)
+{
+    if (!m->rumble) {
+        return 0;
+    }
+    const float g = (float)v * m->rumble_gain;
+    return (uint16_t)(g >= 65535.0f ? 65535 : g);
 }

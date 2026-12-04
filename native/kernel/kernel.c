@@ -581,6 +581,7 @@ bool nc_kernel_init(NcKernel *k, NcVm *vm)
         nc_wr32(km + K_IDT + 8 * v, (0x08u << 16) | (k->trap_va & 0xFFFFu));
         nc_wr32(km + K_IDT + 8 * v + 4, (k->trap_va & 0xFFFF0000u) | 0x8E00u);
     }
+    nc_paging_init(k);
 
     /* The pool's first range just above the kernel (POOL_BASE), or for a
      * state, where its boot made it, so that the objects made at boot are

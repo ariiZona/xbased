@@ -1,5 +1,55 @@
 # xbased changelog
 
+## 1.2.30 (2026-12)
+
+### New
+- A memory unit for player 1's controller (#533). Settings › Controls ›
+  Memory unit puts an 8 MB unit in the controller, for every game or for
+  one, from the next start. Games and the Xbox dashboard see it as a real
+  one, and its files sit in the mu folder beside hdd. Outside a game the
+  same tab can import a memory unit image, such as xemu's xmu.img, and save
+  the unit as one that xemu can use. When xemu's settings are found, the
+  saves are signed again for the side they go to.
+- Each button and d-pad direction can be Toggle or Hold (#543). On the
+  controller's screen in Settings › Controls, pick a button and change its
+  mode with the triggers. Toggle keeps the button down for the game until
+  the next press, and Hold sends a press as you push it and another as you
+  let go, so something a game toggles lasts only while you hold it.
+- Vibration has a strength, from 25% to 300%, for every game or for one
+  (#543). Above 100% a game's weak rumble comes through harder, up to what
+  the controller can give.
+- More settings take effect while a game runs (#567). Anisotropic filtering,
+  the uncapped games' limit, Vertical sync, full screen and its refresh rate
+  and Disc speed change right away from the in-game menu. Internal
+  resolution and New shaders can't change under a running game, so when the
+  menu closes after one of them changed, xbased saves a state, starts again
+  with the new setting and loads it, back at the same moment.
+- Vertical sync has a third value on Windows and Linux, Adaptive (#554). It
+  stays in sync while the game keeps up with the display, and a frame that
+  misses its refresh is shown at once, torn, rather than one refresh later.
+  It stays fully in sync while the CRT beam simulator runs. G-Sync and
+  FreeSync are used on their own, as before.
+
+### Fixes
+- Xbox Music Mixer said "Unable to load track" for every song (#560). The
+  game decodes its music in a closed-off part of its own, and before it
+  serves that part any data it checks the console's page tables to see
+  whether the buffer it was given can be reached from there. Those tables
+  read as empty, so every check failed. They now show the memory the game
+  has mapped, and the songs play, with pause, skipping and the next track
+  starting on its own.
+- With New shaders on Hybrid, the exact shaders built in the background
+  while the stand-ins drew weren't kept, so every start went through the
+  stand-ins again for the same ones (#537). They now go into the game's
+  shader record as Asynchronous ones do and are built before the game's
+  first frame the next time.
+- 5.1 sound on a stereo device is folded to stereo the way the console's
+  analog output does it (#550). It used to be folded on the computer's
+  side, which kept the sum from clipping by lowering everything, and
+  Shenmue II's intro played 7 to 10 dB quieter than with stereo.
+- The "Loading games" badge sat over the day under the clock while the
+  library was read. It now sits beside the clock.
+
 ## 1.2.29 (2026-12)
 
 ### Xbox Series X|S

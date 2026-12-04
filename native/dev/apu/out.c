@@ -30,6 +30,28 @@ void nc_audio_set_channels(int n)
     g_apu_out_channels = n == 6 ? 6 : 2;
 }
 
+/* 5.1 on a device of one or two speakers (headphones, a TV): the APU's own
+ * stereo, the six folded as the console's analog out folds them (gp_ep.c,
+ * vp.c), the title still mixing for 5.1. SDL's downmix keeps any sum from
+ * clipping, the front pair at 0.29: Shenmue II's intro 7 to 10 dB under
+ * the stereo setting's (#550). Decided as the APU starts: a 5.1 device
+ * plugged in later plays the folded pair. */
+void apu_out_fit_channels(void)
+{
+#ifndef XBASED_UWP
+    if (g_apu_out_channels != 6 || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        return;
+    }
+    SDL_AudioSpec dev = {0};
+    if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &dev, NULL) &&
+        dev.channels > 0 && dev.channels <= 2) {
+        g_apu_out_channels = 2;
+        nc_log("xbased-apu", "5.1: the device has %d channel%s, the six folded to stereo here",
+               dev.channels, dev.channels == 1 ? "" : "s");
+    }
+#endif
+}
+
 static struct {
     uint8_t *buf;
     uint32_t cap;

@@ -797,12 +797,17 @@ static void update_pads(bool focused)
         if (i == 0) {
             nc_auto_pad(&s);
         }
+        /* toggled and held buttons (#543), on what the game would get */
+        m.buttons = s.buttons;
+        memcpy(m.analog, s.analog, sizeof(m.analog));
+        im_apply_modes(&g_map, (int)i, &m, SDL_GetTicks());
+        s.buttons = m.buttons;
+        memcpy(s.analog, m.analog, sizeof(s.analog));
         nc_pad_set(i, &s);
         uint16_t l = 0, r = 0;
         nc_pad_rumble(i, &l, &r);
-        if (!g_map.rumble) {
-            l = r = 0;
-        }
+        l = im_rumble(&g_map, l);       /* at the strength set (#543) */
+        r = im_rumble(&g_map, r);
         if (pad && (l != g_rumble[i][0] || r != g_rumble[i][1])) {
             SDL_RumbleGamepad(pad, l, r, l || r ? 1000 : 0);
             g_rumble[i][0] = l;
@@ -902,6 +907,73 @@ static void load_state(int slot)
     }
     snprintf(opt, sizeof(opt), "loadstate=%s", path);
     run_again(opt, true);
+}
+
+/* A render scale or shaders' mode changed in the in-game menu (#567): the
+ * renderer's images and pipelines are made for the run's, so the game goes
+ * on in a run with the new one, from a state taken as the menu closes, the
+ * way a state loads (the frame holds the picture meanwhile). The window's
+ * loop starts the run once the state is written (reload_poll); that run
+ * deletes it once it plays (g_reload_tmp). */
+static bool g_online;               /* (below) */
+static SDL_AtomicInt g_reload;     /* 1: the state written, run again; -1 it couldn't be */
+static char g_reload_path[MAX_PATH * 2];
+static char g_reload_tmp[MAX_PATH * 2];    /* this run's own, loaded: deleted once it plays */
+
+static void *reload_thread(void *arg)
+{
+    (void)arg;
+    const char *err = nc_state_save_begin(g_reload_path);
+    if (!err) {
+        err = nc_state_save_finish();
+    }
+    if (err) {
+        nc_log("xbased-app", "the state to go on from: %s (the setting applies at the next start)", err);
+    }
+    SDL_SetAtomicInt(&g_reload, err ? -1 : 1);
+    SDL_SetAtomicInt(&g_saving, 0);
+    return NULL;
+}
+
+static void reload_start(const char *why)
+{
+    if (g_online || SDL_GetAtomicInt(&g_core_state) != 1 || !hle_pb_active()) {
+        nc_log("xbased-app", "%s: at the next start (no state can be taken now)", why);
+        return;
+    }
+    saves_finish();
+    if (!SDL_CompareAndSwapAtomicInt(&g_saving, 0, 1)) {
+        return;
+    }
+    char p[MAX_PATH * 2];
+    state_path(0, p, sizeof(p));            /* (its folder made) */
+    char *s = strrchr(p, '/');
+    snprintf(g_reload_path, sizeof(g_reload_path), "%.*s/reload.hxs", s ? (int)(s - p) : 0, p);
+    nc_log("xbased-app", "%s: the game goes on in a run with it, from a state taken now", why);
+    pthread_t t;
+    if (pthread_create(&t, NULL, reload_thread, NULL) == 0) {
+        pthread_detach(t);
+    } else {
+        SDL_SetAtomicInt(&g_saving, 0);
+    }
+}
+
+/* the window's loop: the reload's run once its state is written, and this
+ * run's own reload state gone once the game plays */
+static void reload_poll(void)
+{
+    if (SDL_SetAtomicInt(&g_reload, 0) > 0) {
+        char opt[MAX_PATH * 2 + 16];
+        snprintf(opt, sizeof(opt), "loadstate=%s", g_reload_path);
+        run_again(opt, true);
+    }
+    if (g_reload_tmp[0] && SDL_GetAtomicInt(&g_core_state) == 1) {
+        remove(g_reload_tmp);
+        if (!SDL_GetAtomicInt(&g_saving)) {
+            nc_cache_gc(g_reload_tmp);      /* the cache copies only it used */
+        }
+        g_reload_tmp[0] = 0;
+    }
 }
 
 static bool g_uncap;    /* the run's frame rate setting (fast forward goes back to it) */
@@ -1503,10 +1575,131 @@ static void presets_tick(void)
     }
 }
 
+/* A setting as it applies: the game's, else the global one, else def */
+static const char *cfg_eff(const Config *global, const Config *game, const char *key, const char *def)
+{
+    const char *v = game ? cfg_get(game, key) : NULL;
+    if (!v || !v[0]) {
+        v = cfg_get(global, key);
+    }
+    return v && v[0] ? v : def;
+}
+
+/* The settings the in-game menu changes with the game going on (#567), as
+ * the files said when the run started or they last applied: each applies as
+ * it changes (the full screen shortcut's window stays as it is otherwise). */
+static struct {
+    bool seen;
+    int aniso, devtime, maxfps, scale;
+    bool fs, fs60;
+    char shaders[16];
+} g_live;
+static int g_cap_own;   /* the game's own frame limit (fpscap=), over maxfps */
+
+static void live_read(const Config *global, const Config *game, int *aniso, int *devtime, int *maxfps, int *scale,
+                      bool *fs, bool *fs60, char *shaders, size_t sn)
+{
+    *aniso = atoi(cfg_eff(global, game, "aniso", "0"));
+    /* (a game whose disc is fast unless its own settings say: game_options) */
+    const char *dt = game ? cfg_get(game, "devtime") : NULL;
+    *devtime = atoi(dt && dt[0] ? dt : nc_io_title_disc_fast(g_title_id) ? "0" : cfg_eff(global, NULL, "devtime", "2"))
+                   ? 2
+                   : 0;
+    const char *mf = cfg_eff(global, game, "maxfps", "refresh");
+    *maxfps = !strcmp(mf, "refresh") ? -1 : atoi(mf);
+    *scale = atoi(cfg_eff(global, game, "scale", "1"));
+    *fs = strcmp(cfg_eff(global, game, "fullscreen", "1"), "0") != 0;
+    *fs60 = !strcmp(cfg_eff(global, game, "fsrate", "desktop"), "60");
+    snprintf(shaders, sn, "%s", cfg_eff(global, game, "shaders", "hybrid"));
+}
+
+/* the run's start: what its settings' files say */
+static void live_baseline(void)
+{
+    Config global, game;
+    char path[MAX_PATH + 64];
+    snprintf(path, sizeof(path), "%s", cfg_global_path());
+    cfg_load(&global, path);
+    snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g_key);
+    cfg_load(&game, path);
+    live_read(&global, &game, &g_live.aniso, &g_live.devtime, &g_live.maxfps, &g_live.scale, &g_live.fs, &g_live.fs60,
+              g_live.shaders, sizeof(g_live.shaders));
+    g_live.seen = true;
+}
+
+static void ff_apply(void);
+
+static void live_apply(const Config *global, const Config *game)
+{
+    if (!g_live.seen) {
+        return;
+    }
+    int aniso, devtime, maxfps, scale;
+    bool fs, fs60;
+    char shaders[16];
+    live_read(global, game, &aniso, &devtime, &maxfps, &scale, &fs, &fs60, shaders, sizeof(shaders));
+    if (aniso != g_live.aniso) {
+        g_live.aniso = aniso;
+        nc_hle_set_anisotropy(aniso);
+        nc_log("xbased-app", "anisotropic filtering %dx (the in-game menu)", aniso);
+    }
+    if (devtime != g_live.devtime) {
+        g_live.devtime = devtime;
+        nc_io_set_device_time(devtime);
+    }
+    if (maxfps != g_live.maxfps) {
+        g_live.maxfps = maxfps;
+        g_maxfps = maxfps;
+        if (g_uncap && g_cap_own <= 0) {
+            /* an unlocked game's limit (main's), never under 60 */
+            g_fps_cap = maxfps == 0 ? 0 : maxfps < 0 ? display_hz(g_nw.sdl_window) : maxfps < 60 ? 60 : maxfps;
+            ff_apply();
+            nc_log("xbased-app", "frame rate uncapped, at most %d fps (the in-game menu)", g_fps_cap);
+        }
+    }
+#ifndef XBASED_UWP
+    if (fs != g_live.fs || fs60 != g_live.fs60) {
+        g_live.fs = fs;
+        g_live.fs60 = fs60;
+        if (g_frame) {
+            nc_frame_set_fullscreen(g_frame, fs, fs60);
+        } else if (g_nw.sdl_window) {
+            g_fs60 = fs60;
+            fs_mode(g_nw.sdl_window);
+            SDL_SetWindowFullscreen(g_nw.sdl_window, fs);
+        }
+        nc_log("xbased-app", "%s (the in-game menu)", fs ? fs60 ? "full screen, a multiple of 60 Hz" : "full screen"
+                                                       : "windowed");
+    }
+#endif
+}
+
+static void reload_start(const char *why);
+
+/* As the in-game menu closes: a render scale or shaders' mode other than
+ * the run's goes on in a run with it (reload_start) */
+static void live_reload(const Config *global, const Config *game)
+{
+    if (!g_live.seen) {
+        return;
+    }
+    int aniso, devtime, maxfps, scale;
+    bool fs, fs60;
+    char shaders[16];
+    live_read(global, game, &aniso, &devtime, &maxfps, &scale, &fs, &fs60, shaders, sizeof(shaders));
+    const bool rs = scale != g_live.scale, sh = strcmp(shaders, g_live.shaders) != 0;
+    if (rs || sh) {
+        g_live.scale = scale;
+        snprintf(g_live.shaders, sizeof(g_live.shaders), "%s", shaders);
+        reload_start(rs ? "render scale" : "shaders' mode");
+    }
+}
+
 /* What applies at once of the settings (the picture's shape and filters,
  * the volume): the game's over the global ones. */
 static void apply_cfg(const Config *global, const Config *game, bool sound)
 {
+    live_apply(global, game);
     const Config *pick[2] = {game, global};
     int crop_h = 0, crop_v = 0;     /* none unless set (a game's back to "global" leaves none) */
     const char *crt = "0", *sig = "off";
@@ -1542,7 +1735,7 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
             sig = v;
         }
         if ((v = cfg_get(c, "vsync"))) {
-            hle_present_set_vsync(atoi(v) != 0);
+            hle_present_set_vsync(atoi(v));   /* 0 off, 1 on, 2 adaptive (#554) */
         }
         if ((v = cfg_get(c, "showfps"))) {
             nc_present_set_show_fps(atoi(v) != 0);
@@ -1798,6 +1991,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         } else if (act == DASH_INGAME_LOAD) {
             load_state(slot);
         }
+        live_reload(&global, &game);
         return;
     }
     char pic[MAX_PATH + 32];
@@ -1847,6 +2041,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     default:
         break;
     }
+    live_reload(&global, &game);
 }
 
 /* debug.xbased.state ("save:<slot>", "load:<slot>"), as the app's menu would */
@@ -2556,7 +2751,7 @@ int main(int argc, char *argv[])
         } else if (!strncmp(a, "signal=", 7)) {
             presets_set(NULL, a + 7);
         } else if (!strncmp(a, "vsync=", 6)) {
-            hle_present_set_vsync(atoi(a + 6) != 0);
+            hle_present_set_vsync(atoi(a + 6));
         } else if (!strncmp(a, "volume=", 7)) {
             g_volume = atoi(a + 7) / 100.0f;
             nc_audio_set_volume(g_volume);
@@ -2571,6 +2766,7 @@ int main(int argc, char *argv[])
     } else {
         nc_win_mods_prepare(g_exe_dir, g_disc_fd, g_args, g_nargs);
     }
+    g_cap_own = opt.fps_cap;
     if (opt.uncap && opt.fps_cap <= 0 && g_maxfps != 0) {
         /* uncapped with no limit of the game's own: the global one, never
          * under 60 (games without a frame cap of their own ran at hundreds) */
@@ -2579,6 +2775,15 @@ int main(int argc, char *argv[])
     nc_options_apply(&opt);
     g_uncap = opt.uncap;
     g_fps_cap = opt.fps_cap;
+    live_baseline();
+    {
+        /* a reload's state (reload_start): gone once this run plays */
+        const char *ls = opt_value("loadstate");
+        const size_t ln = ls ? strlen(ls) : 0;
+        if (ln > 11 && !strcmp(ls + ln - 11, "/reload.hxs")) {
+            snprintf(g_reload_tmp, sizeof(g_reload_tmp), "%s", ls);
+        }
+    }
     nc_present_set_widescreen(opt.video >= 0 && (opt.video & NC_VIDEO_WIDESCREEN));
     nc_log("xbased-app", "native core: disc %s, hdd %s%s", g_disc, hdd, opt.uncap ? ", frame rate uncapped" : "");
 
@@ -2938,6 +3143,7 @@ int main(int argc, char *argv[])
             }
         }
         overlay_tick();
+        reload_poll();
         if (minimized || g_nw.width <= 0 || !nc_present_frame(&g_nw)) {
             SDL_Delay(8); /* nothing to wait for the display on */
         }

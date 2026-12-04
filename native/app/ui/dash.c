@@ -310,14 +310,12 @@ static void draw_toast(void)
     }
 }
 
-#ifdef XBASED_UWP
 /* the clock's left end this frame (draw_header), 0 if no screen drew one */
 static float g_clock_left;
 
 /* While the library is read: the games so far, in a corner, on every
  * screen; what's there can be played meanwhile. Beside the clock where a
- * screen has one: under it is the day (the Xbox's scan through the USB
- * drive's broker is long enough to be seen there). */
+ * screen has one: under it is the day. */
 static void draw_scan_badge(void)
 {
     const float W = ui_w(), h = 28, y = g_clock_left > 0 ? 30 : 78;
@@ -325,16 +323,6 @@ static void draw_scan_badge(void)
     snprintf(t, sizeof(t), T(S_LOADING_GAMES), lib_count());
     const float tw = ui_text_width(t, 18, UI_FONT_REGULAR), w = tw + 58;
     const float x = (g_clock_left > 0 ? g_clock_left - 24 : W - 60) - w;
-#else
-/* While the library is read: the games so far, in a corner (under the
- * clock), on every screen; what's there can be played meanwhile. */
-static void draw_scan_badge(void)
-{
-    const float W = ui_w(), y = 78, h = 28;
-    char t[96];
-    snprintf(t, sizeof(t), T(S_LOADING_GAMES), lib_count());
-    const float tw = ui_text_width(t, 18, UI_FONT_REGULAR), w = tw + 58, x = W - 60 - w;
-#endif
     ui_round(x, y, w, h, h / 2, (UiColor){0x10, 0x30, 0x08, 0xE0});
     ui_round_outline(x, y, w, h, h / 2, 1, UI_GREEN_DIM);
     /* an orbit turning, as the menu's orb's: it's working */
@@ -1147,9 +1135,7 @@ void draw_header(const char *title, const char *sub)
     /* the time, its colon breathing with the seconds, the day under it */
     char hm[16];
     snprintf(hm, sizeof(hm), "%s", dash_hm(tmv.tm_hour, tmv.tm_min));
-#ifdef XBASED_UWP
     g_clock_left = W - 60 - ui_text_width(hm, 30, UI_FONT_BOLD);
-#endif
     char *colon = strchr(hm, ':');
     if (colon) {
         *colon = 0;
@@ -1578,20 +1564,26 @@ static const struct {
     enum UiStr label, help;
     int when;
 } k_opt_help[] = {
-    {S_RENDER_SCALE, S_H_SCALE, HELP_NEXT_START}, {S_ASPECT, S_H_ASPECT, HELP_NOW},
+    {S_RENDER_SCALE, S_H_SCALE, HELP_ON_RESUME}, {S_ASPECT, S_H_ASPECT, HELP_NOW},
     {S_OVERSCAN, S_H_OVERSCAN, HELP_NOW}, {S_CROP_H, S_H_CROP, HELP_NOW}, {S_CROP_V, S_H_CROP, HELP_NOW},
-    {S_FXAA, S_H_FXAA, HELP_NOW}, {S_ANISO, S_H_ANISO, HELP_NEXT_START}, {S_UPSCALE, S_H_UPSCALE, HELP_NOW},
+    {S_FXAA, S_H_FXAA, HELP_NOW}, {S_ANISO, S_H_ANISO, HELP_ON_RESUME}, {S_UPSCALE, S_H_UPSCALE, HELP_NOW},
     {S_DOWNSAMPLE, S_H_DOWNSAMPLE, HELP_NOW},
-    {S_CRT, S_H_CRT, HELP_NOW}, {S_SIGNAL, S_H_SIGNAL, HELP_NOW}, {S_FULLSCREEN, S_H_FULLSCREEN, HELP_NEXT_START},
-    {S_SHOW_FPS, S_H_SHOW_FPS, HELP_NOW}, {S_VSYNC, S_H_VSYNC, HELP_NOW}, {S_FSRATE, S_H_FSRATE, HELP_NEXT_START},
-    {S_MAXFPS, S_H_MAXFPS, HELP_NEXT_START}, {S_AUDIO_OUTPUT, S_H_AUDIO_OUT, HELP_NEXT_START},
+    {S_CRT, S_H_CRT, HELP_NOW}, {S_SIGNAL, S_H_SIGNAL, HELP_NOW}, {S_FULLSCREEN, S_H_FULLSCREEN, HELP_NOW},
+    {S_SHOW_FPS, S_H_SHOW_FPS, HELP_NOW},
+#ifdef XBASED_UWP
+    {S_VSYNC, S_H_VSYNC, HELP_NOW},
+#else
+    {S_VSYNC, S_H_VSYNC_MODES, HELP_NOW},   /* (adaptive's too) */
+#endif
+    {S_FSRATE, S_H_FSRATE, HELP_NOW},
+    {S_MAXFPS, S_H_MAXFPS, HELP_ON_RESUME}, {S_AUDIO_OUTPUT, S_H_AUDIO_OUT, HELP_NEXT_START},
     {S_VOLUME, S_H_VOLUME, HELP_ON_RESUME}, {S_HRTF, S_H_HRTF, HELP_ON_RESUME}, {S_MUTE_BG, S_H_MUTE_BG, HELP_ON_RESUME},
     {S_UI_SOUNDS, S_H_UI_SOUNDS, HELP_NOW}, {S_CONSOLE_LANG, S_H_CONSOLE_LANG, HELP_NEXT_START},
     {S_WIDESCREEN, S_H_WIDESCREEN, HELP_NEXT_START}, {S_P480, S_H_VMODE, HELP_NEXT_START},
     {S_P720, S_H_VMODE, HELP_NEXT_START}, {S_I1080, S_H_VMODE, HELP_NEXT_START},
     {S_PAL_GAMES, S_H_PAL, HELP_NEXT_START}, {S_RAM_SIZE, S_H_RAM, HELP_NEXT_START},
-    {S_AVPACK, S_H_AVPACK, HELP_NEXT_START}, {S_DISC_SPEED, S_H_DISC, HELP_NEXT_START},
-    {S_SHADERS_MODE, S_H_SHADERS, HELP_NEXT_START}, {S_PREBUILD, S_H_PREBUILD, HELP_NEXT_START},
+    {S_AVPACK, S_H_AVPACK, HELP_NEXT_START}, {S_DISC_SPEED, S_H_DISC, HELP_ON_RESUME},
+    {S_SHADERS_MODE, S_H_SHADERS, HELP_ON_RESUME}, {S_PREBUILD, S_H_PREBUILD, HELP_NEXT_START},
     {S_UI_LANG, S_H_UI_LANG, HELP_NOW}, {S_COVERS_ONLINE, S_H_COVERS, HELP_NOW},
     {S_ANIMATED_BG, S_H_ANIM_BG, HELP_NOW}, {S_TRANSITIONS, S_H_TRANSITIONS, HELP_NOW},
     {S_UI_43, S_H_UI43, HELP_NOW}, {S_CHECK_UPDATES, S_H_CHECK_UPDATES, HELP_NOW},
@@ -1603,7 +1595,7 @@ static const struct {
     {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME},
     {S_FACE_LAYOUT, S_H_FACE, HELP_ON_RESUME}, {S_MOUSE_STICK, S_H_MOUSE, HELP_ON_RESUME},
     {S_MOUSE_SENS, S_H_MOUSE_SENS, HELP_ON_RESUME}, {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME},
-    {S_COMMUNICATOR, S_H_COMMUNICATOR, HELP_NEXT_START},
+    {S_COMMUNICATOR, S_H_COMMUNICATOR, HELP_NEXT_START}, {S_MEMORY_UNIT, S_H_MEMORY_UNIT, HELP_NEXT_START},
 };
 
 /* the option's help when its row is the selected one */
@@ -3584,9 +3576,7 @@ int dash_run(SDL_Window *win, const char *exe)
         /* the screen's foreground in a layer: the transitions turn it in 3D */
         g_layer = ui_layer_begin(g_layer);
         lib_show_hidden(true);     /* the Games screen leaves hidden games out while it draws */
-#ifdef XBASED_UWP
         g_clock_left = 0;
-#endif
         switch (dash_top()) {
         case SCR_MAIN: scr_main(); break;
         case SCR_GAMES: scr_games(); break;

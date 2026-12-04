@@ -38,7 +38,7 @@ static const NcMmioDev *dev_at(uint32_t addr)
 {
     for (unsigned i = 0; i < g_ndevs; i++) {
         if (addr - g_devs[i].base < g_devs[i].size) {
-            return &g_devs[i];
+            return !g_devs[i].owns || g_devs[i].owns(g_devs[i].opaque, addr - g_devs[i].base) ? &g_devs[i] : NULL;
         }
     }
     return NULL;

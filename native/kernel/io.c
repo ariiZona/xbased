@@ -212,12 +212,42 @@ static char g_hdd_root[256] = "/data/local/tmp/native/hdd";
  * six, a superblock written to Partition6 and up stored its cluster size
  * past the table. */
 #define PART_NUMBERS 10
-static uint32_t g_cluster_sectors[PART_NUMBERS];
+/* A memory unit in a controller (#533): \Device\MU_n, XAPI's name for it
+ * (one for each slot), the folder mu beside the hard disk's (part_dir) and
+ * this number past the partitions'. Only with mu=1 (NC_MU), as its USB
+ * device is plugged in (dev/xmu.c): one unit, whichever n the title opens.
+ * 8 MB, as FATX lays it out: the superblock and the FAT in the first 8 KB,
+ * 511 clusters of 16 KB after them, one the root folder's. */
+#define PART_MU PART_NUMBERS
+#define MU_BYTES 0x800000ull
+#define MU_CLUSTERS 511u
+static uint32_t g_cluster_sectors[PART_NUMBERS + 1];
 static const uint64_t k_partitions[6][2] = {
     {0x00000000ull, 0x00080000ull},  {0xABE80000ull, 0x1312D6000ull}, {0x8CA80000ull, 0x1F400000ull},
     {0x00080000ull, 0x2EE00000ull}, {0x2EE80000ull, 0x2EE00000ull},  {0x5DC80000ull, 0x2EE00000ull},
 };
 static bool g_trace_io; /* NC_TRACE_IO: every read */
+
+static bool mu_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NC_MU");
+        on = e && atoi(e) != 0;
+    }
+    return on;
+}
+
+/* A partition's folder (Partition<n> in the hard disk's), or the memory
+ * unit's. */
+static void part_dir(int part, char *out, size_t cap)
+{
+    if (part == PART_MU) {
+        snprintf(out, cap, "%s/../mu", g_hdd_root);
+    } else {
+        snprintf(out, cap, "%s/Partition%d", g_hdd_root, part);
+    }
+}
 
 static void part_prescan(void);
 
@@ -389,12 +419,22 @@ static bool canon(const char *in, char *out, size_t cap)
     return true;
 }
 
-/* Which device a canonical path is on: -1 the disc, 0..7 a partition, -2
- * unknown. rel receives the path inside the device ("" for its root). */
+/* Which device a canonical path is on: -1 the disc, 0..9 a partition,
+ * PART_MU the memory unit, -2 unknown. rel receives the path inside the
+ * device ("" for its root). */
 static int device_of(const char *path, const char **rel)
 {
     static const char cd[] = "\\Device\\CdRom0";
     static const char hd[] = "\\Device\\Harddisk0\\Partition";
+    static const char mu[] = "\\Device\\MU_";
+    if (prefix_ci(path, mu) && isdigit((unsigned char)path[sizeof(mu) - 1]) && mu_on()) {
+        const char *p = path + sizeof(mu);
+        if (*p && *p != '\\') {
+            return -2;
+        }
+        *rel = p;
+        return PART_MU;
+    }
     if (prefix_ci(path, cd) && (!path[sizeof(cd) - 1] || path[sizeof(cd) - 1] == '\\')) {
         *rel = path + sizeof(cd) - 1;
         return -1;
@@ -516,8 +556,9 @@ static void name_from_host(const char *h, char *g, size_t cap)
  * missing. */
 static int host_path(int part, const char *rel, char *out, size_t cap)
 {
-    size_t len = (size_t)snprintf(out, cap, "%s/Partition%d", g_hdd_root, part);
-    if (len >= cap) {
+    part_dir(part, out, cap);
+    size_t len = strlen(out);
+    if (len >= cap - 1) {
         return -1;
     }
     mkdirs(out);
@@ -1861,7 +1902,7 @@ static uint64_t file_size(const NcFile *nf)
  * Past RAW_KEEP bytes they read as zeros and writes drop. */
 #define RAW_KEEP 0x80000u
 #ifdef XBASED_UWP
-#define RAW_FILES 8
+#define RAW_FILES (PART_NUMBERS + 1)
 
 /* Each file opened once a run, kept open (a cache drive's format wrote it a
  * sector at a time; on the Xbox each open of a file on the USB drive is a
@@ -1882,12 +1923,45 @@ void nc_io_raw_forget(void)
 }
 #endif
 
+static void raw_path(int part, char *p, size_t cap)
+{
+    if (part == PART_MU) {
+        snprintf(p, cap, "%s/../mu.raw", g_hdd_root);   /* (not in its folder: no file of the unit's) */
+    } else {
+        snprintf(p, cap, "%s/raw-partition%d.bin", g_hdd_root, part);
+    }
+}
+
+/* The memory unit's head before anything was written to it raw: an empty
+ * FATX volume's (dev/xmu.c's), the superblock as the dashboard's erase
+ * writes it (16 KB clusters, the root at cluster 1, an empty name:
+ * FSCTL_READ_VOLUME_METADATA) and the FAT with the root's cluster ended, as
+ * much of it as off and len cover. */
+static void mu_head(uint64_t off, uint8_t *buf, uint32_t len)
+{
+    uint8_t head[8192];
+    memset(head, 0, sizeof(head));
+    memcpy(head, "FATX", 4);
+    nc_wr32(head + 4, 0x5842534Du);
+    nc_wr32(head + 8, 32);
+    nc_wr32(head + 12, 1);
+    memset(head + 18, 0xFF, 4096 - 18);   /* as the console formats it: no name */
+    nc_wr16(head + 4096, 0xFFF8);
+    nc_wr16(head + 4098, 0xFFFF);
+    if (off < sizeof(head)) {
+        const uint64_t left = sizeof(head) - off;
+        memcpy(buf, head + off, (size_t)(len < left ? len : left));
+    }
+}
+
 static void raw_io(int part, uint64_t off, uint8_t *buf, uint32_t len, bool write)
 {
     const uint32_t n = off < RAW_KEEP ? (uint32_t)(RAW_KEEP - off < len ? RAW_KEEP - off : len) : 0;
     if (!write) {
         memset(buf, 0, len);
     }
+    char p[320];
+    raw_path(part, p, sizeof(p));
 #ifdef XBASED_UWP
     if (!n || part < 0 || part >= RAW_FILES) {
         return;
@@ -1895,12 +1969,14 @@ static void raw_io(int part, uint64_t off, uint8_t *buf, uint32_t len, bool writ
     pthread_mutex_lock(&g_raw_mu);
     int fd = g_raw_fd[part] - 1;
     if (fd < 0) {
-        /* (a read makes no file: one not there reads as zeros) */
-        char p[320];
-        snprintf(p, sizeof(p), "%s/raw-partition%d.bin", g_hdd_root, part);
+        /* (a read makes no file: one not there reads as zeros, the memory
+         * unit's as its first format) */
         fd = open(p, write ? O_RDWR | O_CREAT | O_CLOEXEC : O_RDWR | O_CLOEXEC, 0664);
         if (fd < 0) {
             pthread_mutex_unlock(&g_raw_mu);
+            if (part == PART_MU && !write) {
+                mu_head(off, buf, len);
+            }
             return;
         }
         g_raw_fd[part] = fd + 1;
@@ -1908,10 +1984,11 @@ static void raw_io(int part, uint64_t off, uint8_t *buf, uint32_t len, bool writ
     if (!n) {
         return;
     }
-    char p[320];
-    snprintf(p, sizeof(p), "%s/raw-partition%d.bin", g_hdd_root, part);
     const int fd = open(p, write ? O_RDWR | O_CREAT | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0664);
     if (fd < 0) {
+        if (part == PART_MU && !write) {
+            mu_head(off, buf, len);
+        }
         return;
 #endif
     }
@@ -2783,7 +2860,7 @@ static int usage_add(const char *path, const struct stat *st, int type, struct F
 static uint64_t partition_used(int part, uint32_t cluster_bytes)
 {
     char dir[300];
-    snprintf(dir, sizeof(dir), "%s/Partition%d", g_hdd_root, part);
+    part_dir(part, dir, sizeof(dir));
     g_usage_bytes = 0;
     g_usage_cluster = cluster_bytes ? cluster_bytes : 16384;
     nftw(dir, usage_add, 16, FTW_PHYS);
@@ -2918,6 +2995,33 @@ static void part_used_none(int part)
     pthread_mutex_unlock(&g_pu.mu);
 }
 
+/* Bytes the memory unit's files take, in whole 16 KB clusters (its folder
+ * holds a few saves: walked on each query). */
+static uint64_t g_mu_bytes;
+static pthread_mutex_t g_mu_walk = PTHREAD_MUTEX_INITIALIZER;
+
+static int mu_add(const char *path, const struct stat *st, int type, struct FTW *ftw)
+{
+    if (type == FTW_F) {
+        g_mu_bytes += ((uint64_t)st->st_size + 16383u) / 16384u * 16384u;
+    } else if (type == FTW_D && ftw->level > 0) {
+        g_mu_bytes += 16384u;               /* a folder's entries: a cluster of their own */
+    }
+    return 0;
+}
+
+static uint64_t mu_used(void)
+{
+    char dir[300];
+    part_dir(PART_MU, dir, sizeof(dir));
+    pthread_mutex_lock(&g_mu_walk);
+    g_mu_bytes = 0;
+    nftw(dir, mu_add, 16, FTW_PHYS);
+    const uint64_t used = g_mu_bytes;
+    pthread_mutex_unlock(&g_mu_walk);
+    return used;
+}
+
 /* Volume information of the volume a file is on; *len receives the bytes written. */
 static uint32_t volume_info(NcKernel *k, const NcFile *nf, uint32_t cls, uint32_t buf, uint32_t *len_out)
 {
@@ -2957,6 +3061,19 @@ static uint32_t volume_info(NcKernel *k, const NcFile *nf, uint32_t cls, uint32_
             const int part = nf->partition >= 1 && nf->partition <= 5 ? nf->partition : 1;
             spu = cluster_sectors(part);
             bps = 512;
+            if (nf->partition == PART_MU) {
+                /* the memory unit: its clusters but the root folder's free when
+                 * empty, less its files' (the dashboard tells the total less
+                 * the root's: 510 blocks, as of a unit the console formatted) */
+                const uint64_t used = mu_used() / 16384u + 1;
+                spu = 32;
+                total = MU_CLUSTERS;
+                avail = used < MU_CLUSTERS ? MU_CLUSTERS - used : 0;
+                if (freeb / 16384u < avail) {
+                    avail = freeb / 16384u;
+                }
+                goto sized;
+            }
             /* The partition's own size, less what its files hold (a title
              * filling a cache drive sees it fill). The folders themselves have
              * no limit: Riddick's file cache copies what it opens and never
@@ -2971,6 +3088,7 @@ static uint32_t volume_info(NcKernel *k, const NcFile *nf, uint32_t cls, uint32_
             total = size / cluster;
             avail = free_part / cluster;
         }
+    sized:
         if (cls == 3) {
             len = 0x18;
             put64(o, total);
@@ -2989,8 +3107,9 @@ static uint32_t volume_info(NcKernel *k, const NcFile *nf, uint32_t cls, uint32_
     }
     case 4: /* FileFsDeviceInformation: DeviceType, Characteristics */
         len = 8;
-        nc_wr32(o, disc ? 0x02u : 0x07u); /* FILE_DEVICE_CD_ROM / FILE_DEVICE_DISK */
-        nc_wr32(o + 4, disc ? 0x01u : 0u); /* FILE_REMOVABLE_MEDIA */
+        /* FILE_DEVICE_CD_ROM / FILE_DEVICE_MEMORY_UNIT / FILE_DEVICE_DISK */
+        nc_wr32(o, disc ? 0x02u : nf->partition == PART_MU ? 0x3Au : 0x07u);
+        nc_wr32(o + 4, disc || nf->partition == PART_MU ? 0x01u : 0u); /* FILE_REMOVABLE_MEDIA */
         break;
     case 5: { /* FileFsAttributeInformation: Attributes, MaxComponentNameLength, NameLength, Name */
         /* The Xbox's: GDFX the game disc's (XDVDFS), FATX the hard disk's.
@@ -3334,6 +3453,26 @@ static uint64_t NtFlushBuffersFile(NcKernel *k, NcFrame *f, const uint32_t *a)
 static uint32_t disk_ioctl(const NcFile *nf, uint32_t code, uint8_t *out, uint32_t out_len, uint32_t *status)
 {
     const int part = nf->partition;
+    if (part == PART_MU) {
+        /* the memory unit: 16384 sectors, one partition of all of them */
+        if (code == IOCTL_DISK_GET_DRIVE_GEOMETRY && out_len >= 24) {
+            put64(out, MU_BYTES / 512);
+            nc_wr32(out + 8, 11); /* RemovableMedia */
+            nc_wr32(out + 12, 1);
+            nc_wr32(out + 16, 1);
+            nc_wr32(out + 20, 512);
+            return 24;
+        }
+        if (code == IOCTL_DISK_GET_PARTITION_INFO && out_len >= 32) {
+            memset(out, 0, 32);
+            put64(out + 8, MU_BYTES);
+            out[26] = 1;
+            return 32;
+        }
+        *status = code == IOCTL_DISK_GET_DRIVE_GEOMETRY || code == IOCTL_DISK_GET_PARTITION_INFO
+                      ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_DEVICE_REQUEST;
+        return 0;
+    }
     if (part < 0 || part > 5) {
         *status = STATUS_INVALID_DEVICE_REQUEST;
         return 0;
@@ -3413,6 +3552,40 @@ static void scsi_pass_through(NcKernel *k, uint32_t sptd, uint32_t len)
 #define FSCTL_UNLOCK_VOLUME   0x0009001Cu
 #define FSCTL_DISMOUNT_VOLUME 0x00090020u
 
+/* A memory unit's metadata: its superblock past the fixed fields (FATX's
+ * volume metadata: the unit's name at 16, 32 UTF-16 characters, then the
+ * online data), read for XMUNameFromDriveLetter (+16, 64 bytes) and written
+ * as the dashboard names it. In: FSCTL_VOLUME_METADATA {ByteOffset,
+ * TransferLength, TransferBuffer}, the offset in the superblock. Kept with
+ * the unit's other raw sectors (raw_io), the superblock written whole. */
+#define FSCTL_READ_VOLUME_METADATA  0x0009411Cu
+#define FSCTL_WRITE_VOLUME_METADATA 0x00098120u
+#define MU_META_AT 16u      /* the fixed fields before it: signature, id, cluster size, root */
+
+static uint32_t mu_metadata(NcKernel *k, uint32_t in, uint32_t in_len, bool write)
+{
+    if (in_len < 12) {
+        return 0xC000000Du;             /* STATUS_INVALID_PARAMETER */
+    }
+    const uint32_t off = nc_vm_rd32(k->vm, in), len = nc_vm_rd32(k->vm, in + 4), va = nc_vm_rd32(k->vm, in + 8);
+    if (off < MU_META_AT || off > 4096 || len > 4096 - off || !va) {
+        return 0xC000000Du;
+    }
+    uint8_t sb[4096];
+    raw_io(PART_MU, 0, sb, sizeof(sb), false);
+    if (memcmp(sb, "FATX", 4)) {
+        mu_head(0, sb, sizeof(sb));     /* (none kept yet: the first format's) */
+    }
+    if (write) {
+        memcpy(sb + off, nc_vm_host(k->vm, va), len);
+        raw_io(PART_MU, 0, sb, sizeof(sb), true);
+    } else {
+        nc_vm_will_write(va, len);
+        memcpy(nc_vm_host(k->vm, va), sb + off, len);
+    }
+    return NC_STATUS_SUCCESS;
+}
+
 /* NtFsControlFile / NtDeviceIoControlFile(FileHandle, Event, ApcRoutine, ApcContext,
  *   IoStatusBlock, ControlCode, InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength).
  * A code not known here fails as the kernel's own does (zeros and success let a
@@ -3427,6 +3600,9 @@ static uint64_t NtControlFile(NcKernel *k, NcFrame *f, const uint32_t *a)
         info = disk_ioctl(nf, a[5], a[8] ? nc_vm_host(k->vm, a[8]) : NULL, a[8] ? a[9] : 0, &status);
     } else if (a[5] == IOCTL_SCSI_PASS_THROUGH_DIRECT) {
         scsi_pass_through(k, a[6], a[7]);
+    } else if (nf && nf->partition == PART_MU &&
+               (a[5] == FSCTL_READ_VOLUME_METADATA || a[5] == FSCTL_WRITE_VOLUME_METADATA)) {
+        status = mu_metadata(k, a[6], a[7], a[5] == FSCTL_WRITE_VOLUME_METADATA);
     } else if (a[5] != FSCTL_LOCK_VOLUME && a[5] != FSCTL_UNLOCK_VOLUME && a[5] != FSCTL_DISMOUNT_VOLUME) {
         static uint32_t told[16];
         unsigned i = 0;
@@ -3727,7 +3903,7 @@ const char *nc_io_state_drain(NcKernel *k, uint64_t timeout_ns)
      * (E:\CACHE aside: Live's cache, written once and held open all the run) */
     for (unsigned i = 0; i < MAX_FILES; i++) {
         const NcFile *nf = &g_files[i];
-        if (nf->used && nf->kind == F_HOST && nf->partition == 1 && nf->wrote &&
+        if (nf->used && nf->kind == F_HOST && (nf->partition == 1 || nf->partition == PART_MU) && nf->wrote &&
             !strstr(nf->path, "\\partition1\\CACHE\\") && !strstr(nf->path, "\\Partition1\\CACHE\\")) {
             nc_log("xbased-native-state", "%s is being written", nf->path);
             return "the game is writing its save; try again in a moment";
@@ -3943,7 +4119,7 @@ bool nc_file_state_load(NcRd *r, unsigned v)
                 }
             }
             errno = err;
-            if (nf->fd < 0 && errno == ENOENT && nf->partition >= 3 && v < 2) {
+            if (nf->fd < 0 && errno == ENOENT && nf->partition >= 3 && nf->partition <= 5 && v < 2) {
                 /* not on the drive as saved (CACHE, restored first): deleted
                  * with this handle open, in a state from before deletes waited
                  * for the last close (NcFile.del). Its bytes weren't kept:
@@ -3959,7 +4135,7 @@ bool nc_file_state_load(NcRd *r, unsigned v)
             if (nf->fd < 0) {
                 nc_log("xbased-native-state", "%s (%s) can't be opened again: %s", nf->path, nf->host,
                        strerror(errno));
-                if (nf->partition >= 3) {
+                if (nf->partition >= 3 && nf->partition <= 5) {
                     nc_state_fail("the game's cache file %s is gone: another game has used its cache drive "
                                   "since this state was saved", nf->path);
                 } else {

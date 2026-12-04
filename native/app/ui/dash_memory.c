@@ -140,9 +140,96 @@ static void import_ask(void)
     dash_choose(T(S_IMPORT_SAVES_Q), choices, 3, import_from);
 }
 
-/* each frame on the Memory screens: a file chosen, an import done */
-static void import_poll(void)
+/* ---- the memory unit's image (#533): one such as xemu's xmu.img put on
+ * the unit (its files in the mu folder), the unit saved as one; asked about,
+ * then on xemu_import.c's thread */
+
+static char g_mu_img[1100];
+static SDL_AtomicInt g_mu_picked;       /* 1: an image chosen to import; 2: where to save one */
+
+static void SDLCALL mu_image_cb(void *ud, const char *const *files, int filter)
 {
+    (void)ud;
+    (void)filter;
+    if (files && files[0] && files[0][0]) {
+        snprintf(g_mu_img, sizeof(g_mu_img), "%s", files[0]);
+        SDL_SetAtomicInt(&g_mu_picked, 1);
+    }
+}
+
+static void SDLCALL mu_folder_cb(void *ud, const char *const *files, int filter)
+{
+    (void)ud;
+    (void)filter;
+    if (files && files[0] && files[0][0]) {
+        snprintf(g_mu_img, sizeof(g_mu_img), "%s/xmu.img", files[0]);
+        SDL_SetAtomicInt(&g_mu_picked, 2);
+    }
+}
+
+static void mu_run(bool out)
+{
+    if (xi_running()) {
+        return;
+    }
+    char h[1024], toml[1100] = "";
+    hdd_dir(h, sizeof(h));
+    if (g_xemu_toml[0]) {
+        snprintf(toml, sizeof(toml), "%s", g_xemu_toml);
+    } else if (!xi_find_toml(toml, sizeof(toml))) {
+        toml[0] = 0;    /* (the saves keep their signatures) */
+    }
+    if (out) {
+        xi_start_mu_export(g_mu_img, toml, h);
+    } else {
+        xi_start_mu_import(g_mu_img, toml, h);
+    }
+}
+
+static void mu_import_yes(Dash *d)
+{
+    (void)d;
+    mu_run(false);
+}
+
+static void mu_export_yes(Dash *d)
+{
+    (void)d;
+    mu_run(true);
+}
+
+/* Settings > Controls, not in a game's menu (the unit's files in use) */
+void dash_mu_rows(List *l)
+{
+    const bool busy = xi_running();
+    if (list_row(l, T(S_MU_IMPORT), busy ? T(S_IMPORTING) : NULL, NULL) && !busy) {
+        dash_browse_file(T(S_MU_IMAGE), "img;bin", mu_image_cb, NULL);
+    }
+    if (list_selected(l)) {
+        dash_help(T(S_H_MU_IMPORT), HELP_NOW);
+    }
+    if (list_row(l, T(S_MU_EXPORT), NULL, NULL) && !busy) {
+        dash_browse_folder(T(S_MU_FOLDER), mu_folder_cb, NULL);
+    }
+    if (list_selected(l)) {
+        dash_help(T(S_H_MU_EXPORT), HELP_NOW);
+    }
+}
+
+/* each frame on the Memory screens and Settings: a file chosen, an import
+ * done */
+void dash_import_poll(void)
+{
+    const int mu = SDL_GetAtomicInt(&g_mu_picked);
+    if (mu && SDL_CompareAndSwapAtomicInt(&g_mu_picked, mu, 0)) {
+        if (mu == 1) {
+            dash_ask(T(S_MU_IMPORT_ASK), mu_import_yes);
+        } else if (SDL_GetPathInfo(g_mu_img, NULL)) {
+            dash_ask(T(S_MU_REPLACE_ASK), mu_export_yes);
+        } else {
+            mu_run(true);
+        }
+    }
     if (SDL_CompareAndSwapAtomicInt(&g_toml_picked, 1, 0) && g_xemu_toml[0]) {
         if (g_from_folder) {
             pick_folder();
@@ -169,6 +256,20 @@ static void import_poll(void)
         snprintf(msg, sizeof(msg), "%s", r.error);
     } else if (r.content) {
         snprintf(msg, sizeof(msg), T(S_IMPORT_CONTENT_DONE), r.titles, r.files);
+    } else if (r.mu) {
+        int k = r.mu_out ? snprintf(msg, sizeof(msg), T(S_MU_EXPORT_DONE), r.path, r.files)
+                         : snprintf(msg, sizeof(msg), T(S_MU_IMPORT_DONE), r.files, r.titles, r.resigned);
+        if (k > 0 && k < (int)sizeof(msg)) {
+            if (r.no_keys) {
+                snprintf(msg + k, sizeof(msg) - (size_t)k, " %s", T(S_MU_NO_KEYS));
+            } else if (r.no_cert) {
+                snprintf(msg + k, sizeof(msg) - (size_t)k, " %s", T(S_IMPORT_XEMU_NOBIOS));
+            } else if (r.no_key) {
+                msg[k++] = ' ';
+                snprintf(msg + k, sizeof(msg) - (size_t)k, T(r.mu_out ? S_MU_EXPORT_NOKEY : S_IMPORT_XEMU_NOKEY),
+                         r.no_key);
+            }
+        }
     } else {
         int k = snprintf(msg, sizeof(msg), T(r.folder ? S_IMPORT_FOLDER_DONE : S_IMPORT_XEMU_DONE), r.titles, r.files,
                          r.resigned);
@@ -485,7 +586,7 @@ static void del_title_choice(Dash *d, int choice)
 void scr_memory(void)
 {
     const float W = ui_w(), H = ui_h();
-    import_poll();
+    dash_import_poll();
     if (!g_loaded || D.anim == 0) {
         load_titles();
     }

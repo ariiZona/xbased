@@ -586,7 +586,10 @@ static void item_value(const Config *c, const Item *it, char *out, size_t n)
     char k[48], pd[48];
     if (it->ways == 1) {
         im_binding_parts(c, D.player, it->input, k, sizeof(k), pd, sizeof(pd));
-        snprintf(out, n, "%s  ·  %s", k, pd);
+        /* its mode (#543) after it, where it has one */
+        const int md = im_mode(c, D.player, it->input);
+        snprintf(out, n, "%s  ·  %s%s%s", k, pd, md ? "  ·  " : "",
+                 md == IM_MODE_TOGGLE ? T(S_MODE_TOGGLE) : md == IM_MODE_HOLD ? T(S_MODE_HOLD) : "");
         return;
     }
     static const int k_order[4] = {0, 2, 1, 3};     /* up left down right */
@@ -872,6 +875,10 @@ void scr_padmap(void)
                 im_unbind(c, D.player, it->input + i);
             }
             dash_save_cfg();
+        } else if (it && it->ways == 1 && it->input < IM_MODES && (D.in.lt || D.in.rt)) {
+            /* the button's mode: as it is, toggle, hold (#543) */
+            im_cycle_mode(c, D.player, it->input, D.in.lt ? -1 : 1);
+            dash_save_cfg();
         } else if (D.in.y) {
             /* all of them, in the console's order (the pressure modifier left as it is) */
             int q[IM_INPUTS], nq = 0;
@@ -890,7 +897,18 @@ void scr_padmap(void)
             dash_pop();
         }
     }
-    const float px = draw_hints(col ? T(S_CHANGE) : NULL, T(S_BACK), col ? T(S_CLEAR) : NULL, T(S_MAP_ALL));
+    const Item *si = col == 1 ? &k_left[row] : col == 2 ? &k_right[row] : NULL;
+    const bool moded = si && si->ways == 1 && si->input < IM_MODES;
+    const int smode = moded ? im_mode(c, D.player, si->input) : IM_MODE_NORMAL;
+    if (smode) {
+        /* what the selected button's mode does, a line over the hints */
+        ui_text_fit(W / 2, ui_h() - 84, T(smode == IM_MODE_TOGGLE ? S_H_MODE_TOGGLE : S_H_MODE_HOLD), 16,
+                    UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER, W - 120);
+    }
+    float px = draw_hints(col ? T(S_CHANGE) : NULL, T(S_BACK), col ? T(S_CLEAR) : NULL, T(S_MAP_ALL));
+    if (moded) {
+        px = draw_hint_at(px, 4, T(S_MODE));
+    }
     draw_hint_at(px, 5, T(S_RESET_DEFAULTS));
 }
 

@@ -172,6 +172,8 @@ void scr_remap(void);
 void scr_sticks(void);
 void scr_triggers(void);
 void scr_memory(void);
+void dash_import_poll(void);            /* xemu's saves, a memory unit's image: a file chosen, the outcome */
+void dash_mu_rows(List *l);             /* Settings > Controls: a memory unit's image in, the unit out (#533) */
 void scr_memory_title(void);
 void scr_online(void);
 void scr_game_settings(void);

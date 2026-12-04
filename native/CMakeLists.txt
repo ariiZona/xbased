@@ -121,6 +121,7 @@ add_library(xbased_native STATIC
   dev/usb_hub.c
   dev/xid.c
   dev/communicator.c
+  dev/xmu.c
   dev/ohci.c
   dev/aci.c
   dev/nvnet.c

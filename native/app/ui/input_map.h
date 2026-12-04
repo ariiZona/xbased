@@ -23,6 +23,13 @@ enum {
     IM_PRESS,
     IM_INPUTS
 };
+/* How a button reaches the game (#543): as it is; toggle, a press holding it
+ * down until the next press (a game that wants a crouch held); hold, a
+ * press and the release each tapping it (a game that toggles its sights:
+ * aimed while held). The buttons and the d-pad have one, IM_A..IM_DRIGHT. */
+enum { IM_MODE_NORMAL, IM_MODE_TOGGLE, IM_MODE_HOLD, IM_MODE_COUNT };
+#define IM_MODES (IM_DRIGHT + 1)
+
 /* (IM_HK_TURBO_TOGGLE: fast forward on until pressed again, #404; IM_HK_FPS:
  * the frame rate's counter on or off, #468) */
 enum { IM_HK_MENU, IM_HK_SAVE, IM_HK_LOAD, IM_HK_TURBO, IM_HK_TURBO_TOGGLE, IM_HK_PAUSE, IM_HK_SHOT, IM_HK_FULL,
@@ -49,6 +56,9 @@ void im_bind_key(Config *c, int player, int input, SDL_Keycode k);
 void im_bind_button(Config *c, int player, int input, int button);
 void im_bind_axis(Config *c, int player, int input, int signed_axis);   /* (axis + 1) * sign */
 void im_unbind(Config *c, int player, int input);
+/* a button's mode (IM_MODE_*), and the next one in turn (delta +1 or -1) */
+int im_mode(const Config *c, int player, int input);
+void im_cycle_mode(Config *c, int player, int input, int delta);
 void im_clear_map(Config *c, int player);
 void im_copy_map(Config *to, const Config *from, int player);
 void im_device_name(const Config *c, int player, char *out, size_t n);
@@ -103,6 +113,8 @@ typedef struct ImMap {
     float trigger_full;         /* trigger.full: the travel that is already a full press */
     float press_amount;         /* press.amount: the face buttons' pressure while IM_PRESS is held, 0..1 */
     bool rumble;
+    float rumble_gain;          /* rumble: its strength, 1 = the game's own (0..3, the game's over the global) */
+    uint8_t mode[4][IM_MODES];  /* each button's IM_MODE_* (mode.p1.a), with the mapping */
     bool dc_pause;          /* a player's controller gone mid-game: the menu (pad.dcpause, #400) */
     /* the mouse (#255): the stick it moves (mouse.stick: 0 none, 1 left, 2
      * right) and how fast (mouse.sens, 1 = 100%), the game's over the global */
@@ -139,5 +151,11 @@ float im_trigger(float a, float deadzone, float full);
 void im_mouse_move(float dx, float dy);
 void im_mouse_buttons(uint32_t mask, bool held);
 void im_read_mouse(const ImMap *m, int p, const bool *keys, SDL_Gamepad *pad, bool mouse, ImPad *out);
+/* The buttons' modes (#543) on player p's read state, now_ms the time it was
+ * read: toggled buttons held down until pressed again, held ones tapped as
+ * they go down and as they come up. Called once a read, in order. */
+void im_apply_modes(const ImMap *m, int p, ImPad *io, uint64_t now_ms);
+/* a game's rumble (0..65535 each motor) at the strength set */
+uint16_t im_rumble(const ImMap *m, uint16_t v);
 
 #endif

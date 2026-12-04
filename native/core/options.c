@@ -101,6 +101,13 @@ bool nc_option(NcOptions *o, const char *arg)
         } else {
             unsetenv("NC_VOICE");
         }
+    } else if ((v = value(arg, "mu="))) {
+        /* a memory unit in player 1's controller (dev/xmu.c), read at boot */
+        if (atoi(v) != 0) {
+            setenv("NC_MU", "1", 1);
+        } else {
+            unsetenv("NC_MU");
+        }
     } else if ((v = value(arg, "video="))) {
         o->video = (int64_t)strtoul(v, NULL, 16);
     } else if ((v = value(arg, "avpack="))) {

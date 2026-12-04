@@ -1947,6 +1947,12 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down, bool d16)
                    (uint64_t)(tss[TSS_ADDRESSW] & 7) << 15 | (uint64_t)base << 18 |
                    (uint64_t)tss[TSS_BORDERCOLOR] << 32;
     uint64_t key2 = tss[TSS_MIPMAPLODBIAS] | (uint64_t)lod_down << 32 | (uint64_t)d16 << 48;
+    /* the anisotropy, the app's (changed in the in-game menu, #567) and the
+     * game's own: samplers made at another level stay for the frames still
+     * using them, these new beside them */
+    const uint64_t same = key2;
+    const uint32_t own_aniso = (tss[TSS_MINFILTER] & 7) == 3 ? MIN(tss[TSS_MAXANISOTROPY], 31u) : 0;
+    key2 |= (uint64_t)(hle_host_anisotropy() & 31) << 49 | (uint64_t)own_aniso << 54;
     /* one per stage a draw: the index last found for the key's hash, before the scan */
     static uint16_t hot[64];
     unsigned h = (unsigned)(((key ^ key2 * 0x9E3779B97F4A7C15ull) * 0xFF51AFD7ED558CCDull) >> 58);
@@ -1961,6 +1967,12 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down, bool d16)
         }
     }
     if (g_dr.nsmp >= HLE_MAX_SAMPLERS) {
+        /* full: one of the same state at another anisotropy */
+        for (i = 0; i < g_dr.nsmp; i++) {
+            if (g_dr.smp[i].key == key && (g_dr.smp[i].key2 & ((1ull << 49) - 1)) == same) {
+                return i;
+            }
+        }
         return 0;
     }
     uint32_t bc = tss[TSS_BORDERCOLOR];
@@ -2389,12 +2401,17 @@ typedef struct AheadJob {
     uint64_t h;
 } AheadJob;
 
-/* a kept build, for the render thread (ahead_collect) */
+/* a kept build, for the render thread (ahead_collect); AH_KEEP's key and
+ * program for the title's pipeline record (pipeasync.c), whose prebuild at the
+ * next start had missed every shader the interpreters drew first (#537) */
 typedef struct AheadDone {
     struct AheadDone *next;
     uint64_t h, vsh;
     VkPipeline p;
     uint8_t kind;
+    PipeKey key;
+    uint32_t *tok;                      /* (taken from the job) */
+    uint32_t nslots;
 } AheadDone;
 
 static struct {
@@ -2454,11 +2471,17 @@ static void *ahead_main(void *opaque)
                 T.vkDestroyPipeline(g_hvk.dev, p, NULL);    /* (its parts stay: gpl.c) */
             }
         } else {
-            AheadDone *d = g_new(AheadDone, 1);
+            AheadDone *d = g_new0(AheadDone, 1);
             d->h = j->h;
             d->vsh = j->key.vsh;
             d->p = p;
             d->kind = j->kind;
+            if (j->kind == AH_KEEP && p) {
+                d->key = j->key;
+                d->tok = j->tok;
+                d->nslots = j->nslots;
+                j->tok = NULL;
+            }
             hle_mutex_lock(&g_ah.mu);
             d->next = g_ah.done;
             g_ah.done = d;
@@ -3102,6 +3125,7 @@ static void ahead_collect(void)
                     e->uslot = 0;
                     e->upipe = VK_NULL_HANDLE;
                     g_pipe_last_ok = false;
+                    hle_pipe_record(d->h, &d->key, d->vsh, d->tok, d->nslots);
                 } else {
                     e->state = PIPE_UBER;   /* (its own failed: theirs it stays) */
                     g_dr.pipe_fail++;
@@ -3119,6 +3143,7 @@ static void ahead_collect(void)
                 }
             }
         }
+        g_free(d->tok);
         g_free(d);
         d = next;
     }
@@ -3127,7 +3152,10 @@ static void ahead_collect(void)
 
 /* A new key's pipeline: built here; with asynchronous builds on, from the
  * caches at once, or else by the workers while the draw is skipped
- * (*pending) when its target is redrawn. */
+ * (*pending) when its target is redrawn. Hybrid looks in the caches first as
+ * well: a shader built in an earlier run was drawn by the interpreters until
+ * the look-ahead had built it again, on a small GPU (an Intel UHD's) a few
+ * frames of the far heavier interpreters at each new area (#537). */
 static VkPipeline pipeline_new(const PipeKey *k, uint64_t h, const HleVkSurf *target,
                                bool *pending)
 {
@@ -3147,10 +3175,10 @@ static VkPipeline pipeline_new(const PipeKey *k, uint64_t h, const HleVkSurf *ta
     const uint32_t *tok = k->vsh ? prog_find(k->vsh, &nslots) : NULL;
     VkPipeline p = VK_NULL_HANDLE;
     HlePbResult r = HLE_PB_COMPILE;
-    if (hle_pipe_async() && !hle_back_capture_armed()) {
+    if ((hle_pipe_async() || g_ub.on) && !hle_back_capture_armed()) {
         r = pipeline_build(k, tok, nslots, true, &p);       /* the caches only */
         if (r == HLE_PB_COMPILE) {
-            if (target_redrawn(target) && hle_pipe_queue(h, k, k->vsh, tok, nslots)) {
+            if (hle_pipe_async() && target_redrawn(target) && hle_pipe_queue(h, k, k->vsh, tok, nslots)) {
                 pipe_add(h, VK_NULL_HANDLE, PIPE_PENDING);
                 g_dr.async_queued++;
                 *pending = true;

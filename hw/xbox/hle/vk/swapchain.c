@@ -131,6 +131,7 @@ static struct {
     VkImageView *view;
     VkSemaphore *drawn;         /* its pass done: what its present waits for */
     bool stale;                 /* out of date: made again at the next begin */
+    uint32_t vmode;             /* the V-Sync it was made for (vsync_now) */
     bool follows;               /* the surface's transform is none: SUBOPTIMAL means made again */
     /* the frame shown */
     HleDispFrame f;
@@ -815,7 +816,8 @@ static void drop_window(void)
     g_ps.win = NULL;
 }
 
-static bool g_vsync;               /* hle_present_set_vsync */
+static int g_vsync;                 /* hle_present_set_vsync */
+static uint32_t vsync_now(void);
 
 static bool make_swapchain(uint32_t w, uint32_t h)
 {
@@ -857,7 +859,8 @@ static bool make_swapchain(uint32_t w, uint32_t h)
                                          ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                                          : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
-    if (!g_vsync) {
+    const uint32_t vm = vsync_now();
+    if (vm != 1) {
         uint32_t nm = 0;
         VkPresentModeKHR modes[16];
         if (vkGetPhysicalDeviceSurfacePresentModesKHR(g_hvk.phys, g_ps.surf, &nm, NULL) == VK_SUCCESS) {
@@ -865,13 +868,17 @@ static bool make_swapchain(uint32_t w, uint32_t h)
             vkGetPhysicalDeviceSurfacePresentModesKHR(g_hvk.phys, g_ps.surf, &nm, modes);
         }
         for (uint32_t i = 0; i < nm; i++) {
-            if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            if (vm == 2) {
+                /* adaptive: FIFO, an image late for its vblank shown at once (FIFO where there's none) */
+                pm = modes[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? modes[i] : pm;
+            } else if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
                 pm = modes[i];
             } else if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR && pm == VK_PRESENT_MODE_FIFO_KHR) {
                 pm = modes[i];
             }
         }
     }
+    g_ps.vmode = vm;
     VkSwapchainKHR old = g_ps.sc;
     if (old) {
         idle();
@@ -908,8 +915,12 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     static VkPresentModeKHR s_told = (VkPresentModeKHR)-1;
     if (pm != s_told) {
         s_told = pm;
-        hle_log("xbased-hle-back", "present: V-Sync %s", pm == VK_PRESENT_MODE_FIFO_KHR ? "on" :
-                pm == VK_PRESENT_MODE_IMMEDIATE_KHR ? "off (immediate)" : "off (mailbox)");
+        hle_log("xbased-hle-back", "present: V-Sync %s%s",
+                pm == VK_PRESENT_MODE_FIFO_KHR                ? "on"
+                : pm == VK_PRESENT_MODE_FIFO_RELAXED_KHR      ? "adaptive (FIFO relaxed)"
+                : pm == VK_PRESENT_MODE_IMMEDIATE_KHR         ? "off (immediate)"
+                                                              : "off (mailbox)",
+                vm == 2 && pm == VK_PRESENT_MODE_FIFO_KHR ? " (adaptive: the surface has no FIFO relaxed)" : "");
     }
     uint32_t ni = 0;
     VkResult ri = T.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &ni, NULL);
@@ -1004,15 +1015,17 @@ void hle_present_set_ff(bool on)
 }
 
 /* V-Sync: on (FIFO, the default), or off for whoever likes tearing
- * (IMMEDIATE, else MAILBOX, else FIFO: what the surface has). A change
- * makes the swapchain again at the next frame. The emulated display's
- * 60 Hz paces the frames either way (present.c). */
-static bool g_vsync = true;
+ * (IMMEDIATE, else MAILBOX, else FIFO: what the surface has), or adaptive
+ * (#554: FIFO RELAXED, the frame's presenter its own way). A change makes
+ * the swapchain again at the next frame. The emulated display's 60 Hz
+ * paces the frames either way (present.c). */
+static int g_vsync = 1;
 
-void hle_present_set_vsync(bool on)
+void hle_present_set_vsync(int mode)
 {
-    if (on != g_vsync) {
-        g_vsync = on;
+    mode = mode < 0 || mode > 2 ? 1 : mode;
+    if (mode != g_vsync) {
+        g_vsync = mode;
         g_ps.stale = true;
     }
 }
@@ -1092,6 +1105,14 @@ int hle_present_presets_state(char *why, size_t n, uint32_t *seq)
 void hle_present_set_subframes(uint32_t n)
 {
     __atomic_store_n(&g_sl.nsub, n >= 1 && n <= 8 ? n : 1, __ATOMIC_RELAXED);
+}
+
+/* The V-Sync the pictures go out with: adaptive is on while the beam
+ * simulator runs (each refresh a subframe of it: one shown torn would cut
+ * its scan) */
+static uint32_t vsync_now(void)
+{
+    return g_vsync == 2 && __atomic_load_n(&g_sl.nsub, __ATOMIC_RELAXED) > 1 ? 1u : (uint32_t)g_vsync;
 }
 
 /* This refresh's subframe: the first with a new frame, then on in turn (a
@@ -1485,7 +1506,7 @@ bool hle_present_unchanged(HleWindow *win, uint64_t key)
     if (g_rm.on) {
         ww = g_rm.sh->cw;   /* the frame's pictures: its size */
         wh = g_rm.sh->ch;
-        have_sc = g_rm.sh->src[g_rm.slot].vsync == (g_vsync ? 1u : 0u);
+        have_sc = g_rm.sh->src[g_rm.slot].vsync == vsync_now();
     }
 #endif
     if (sl_pending() || (g_sl.run[SL_TUBE] && __atomic_load_n(&g_sl.nsub, __ATOMIC_RELAXED) > 1)) {
@@ -1734,7 +1755,7 @@ static bool remote_make(uint32_t w, uint32_t h)
     src->pid = GetCurrentProcessId();
     src->w = w;
     src->h = h;
-    src->vsync = g_vsync ? 1 : 0;
+    src->vsync = vsync_now();
     memcpy(src->luid, g_hvk.caps.luid, 8);
     src->luid_valid = g_hvk.caps.luid_valid;
     src->latest = 0;
@@ -1856,7 +1877,7 @@ static bool remote_begin(HleWindow *win, uint32_t *w, uint32_t *h)
         ch = ch ? ch : 960;
     }
     if (!g_rm.on || cw != g_rm.w || ch != g_rm.h ||
-        (g_rm.sh && g_rm.sh->src[g_rm.slot].vsync != (g_vsync ? 1u : 0u))) {
+        (g_rm.sh && g_rm.sh->src[g_rm.slot].vsync != vsync_now())) {
         if (!remote_make(cw, ch)) {
             remote_drop();
             g_rm.failed = true;
@@ -2001,7 +2022,8 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
         return false;
     }
     const uint32_t ww = (uint32_t)win->width, wh = (uint32_t)win->height;
-    if ((!g_ps.sc || g_ps.stale || ww != g_ps.wsize.width || wh != g_ps.wsize.height) && !make_swapchain(ww, wh)) {
+    if ((!g_ps.sc || g_ps.stale || g_ps.vmode != vsync_now() || ww != g_ps.wsize.width || wh != g_ps.wsize.height) &&
+        !make_swapchain(ww, wh)) {
         return false;
     }
     PsFrame *f = &g_ps.fr[g_ps.cur];

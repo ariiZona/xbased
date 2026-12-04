@@ -23,6 +23,9 @@ typedef struct XiReport {
     bool no_cert;           /* no BIOS key: only the console-locked part could change */
     bool folder;            /* from a folder (xi_start_folder), not xemu's disk */
     bool content;           /* downloads and title updates (xi_start_content) */
+    bool mu, mu_out;        /* a memory unit's image brought in (xi_start_mu_import), made (_export) */
+    bool no_keys;           /* no xemu settings or EEPROM: the signatures left as they were */
+    char path[1100];        /* the image made */
 } XiReport;
 
 /* xemu's settings file where xemu keeps it, into out; false: not there. */
@@ -42,6 +45,14 @@ void xi_start_folder(const char *folder, const char *toml, const char *hdd);
  * Partition1/TDATA and signed for this console; the outcome as
  * xi_take_report's (content set). */
 void xi_start_content(const char *folder, const char *hdd);
+/* A memory unit's image (#533): img (xemu's xmu.img: 8 MB of FATX, raw or
+ * qcow2) brought into the memory unit's folder, hdd's ../mu, what it held
+ * replaced; or that folder made into one at img. The saves re-signed with
+ * the keys of the xemu.toml at toml when it names them (into this
+ * console's on the way in, into xemu's on the way out). The outcome as
+ * xi_take_report's (mu set; files: the blocks used of an image made). */
+void xi_start_mu_import(const char *img, const char *toml, const char *hdd);
+void xi_start_mu_export(const char *img, const char *toml, const char *hdd);
 /* The last import's outcome, once (true when there was one to take). */
 bool xi_take_report(XiReport *out);
 

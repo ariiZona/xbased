@@ -67,8 +67,10 @@ int hle_present_presets_state(char *why, size_t n, uint32_t *seq);
  * simulator's subframes, each refresh presented, the first one with each
  * new frame; 1 none, the default). */
 void hle_present_set_subframes(uint32_t n);
-/* V-Sync on (the default) or off (tearing): applied at the next frame */
-void hle_present_set_vsync(bool on);
+/* V-Sync: 1 on (the default), 0 off (tearing), 2 adaptive (#554: on, a
+ * picture that missed its refresh shown at once, torn; on while the beam
+ * simulator runs): applied at the next frame */
+void hle_present_set_vsync(int mode);
 /* The frame rate shown in the window's corner, 0 none (any thread). */
 void hle_present_set_osd(float fps);
 /* Fast forward on (#404): a >> in the picture's top right corner. */

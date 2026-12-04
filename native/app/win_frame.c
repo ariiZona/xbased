@@ -52,6 +52,13 @@ void nc_frame_toggle_fullscreen(void *frame)
     (void)frame;
 }
 
+void nc_frame_set_fullscreen(void *frame, bool fullscreen, bool fs60)
+{
+    (void)frame;
+    (void)fullscreen;
+    (void)fs60;
+}
+
 bool nc_frame_minimized(void *frame)
 {
     (void)frame;
@@ -84,6 +91,7 @@ void nc_frame_close(void *frame, void *to)
 
 #define WM_FRAME_TOGGLE (WM_APP + 1)
 #define WM_FRAME_CLOSE  (WM_APP + 2)
+#define WM_FRAME_SET    (WM_APP + 3)    /* wParam: 1 full screen, 2 fsrate=60 */
 #define FRAME_TICK_MS   50
 #define FRAME_LINGER_MS 3000    /* no run's window in it this long: the session's over */
 #define FRAME_WAIT_MS   10000   /* the first run's window this long at most */
@@ -292,6 +300,30 @@ static void set_fullscreen(bool on)
     fit_children();
 }
 
+/* fsrate changed in the in-game menu (#567): full screen's mode again */
+static void set_fs60(bool on)
+{
+    if (on == g_fs60) {
+        return;
+    }
+    g_fs60 = on;
+    if (!g_fs) {
+        return;
+    }
+    mode_restore();
+    MONITORINFOEXA mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoA(MonitorFromWindow(g_fw, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi);
+    if (g_fs60) {
+        mode_set(mi.szDevice);
+        GetMonitorInfoA(MonitorFromWindow(g_fw, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi);
+    }
+    const RECT r = mi.rcMonitor;
+    SetWindowPos(g_fw, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+    fit_children();
+}
+
 
 /* ------------------------------------------------------------ the frame's presenter */
 
@@ -299,7 +331,8 @@ static void set_fullscreen(bool on)
  * window with D3D12 and a DXGI flip swapchain, on a thread of its own: the
  * frame makes each run's images and fences (shared), waits on its queue for
  * the newest picture a run has drawn, copies it into the swapchain's buffer
- * and presents it, at sync interval 1 (V-Sync), or 0 with tearing. The
+ * and presents it, at sync interval 1 (V-Sync), or 0 with tearing (V-Sync
+ * off, or a picture adaptive V-Sync found late: fp_missed). The
  * process that owns the window presents to it, as any D3D12 game does:
  * independent flip, G-Sync and FreeSync on every GPU. As RetroArch's
  * Vulkan-through-DXGI presenter (gfx/common/win_dxgi_present.c): two
@@ -669,7 +702,7 @@ static int64_t fp_lead_max(const FpSrc *s)
     return m < FP_LEAD_MAX ? FP_LEAD_MAX : m > FP_LEAD_TOP ? FP_LEAD_TOP : m;
 }
 
-static void fp_pace(int k, int64_t due, uint64_t v)
+static int64_t fp_pace(int k, int64_t due, uint64_t v)
 {
     FpSrc *s = &P.s[k];
     HleShareSrc *src = &g_sh->src[k];
@@ -678,7 +711,7 @@ static void fp_pace(int k, int64_t due, uint64_t v)
     }
     const int64_t now = fp_now_ns(), took = now - due;
     if (took < -50000000 || took > 100000000) {
-        return;                         /* not a time to keep (a stale picture's) */
+        return 0;                       /* not a time to keep (a stale picture's) */
     }
     /* the record: the spans gone by since the last picture emptied, this
      * picture in its own */
@@ -724,7 +757,7 @@ static void fp_pace(int k, int64_t due, uint64_t v)
     src->pace_n++;
     if (at <= now) {
         src->pace_late++;
-        return;
+        return at;
     }
     /* the timer to a millisecond short of it (it wakes up to half a
      * millisecond after its time, 0.84 ms at the worst seen), the rest spun */
@@ -736,6 +769,22 @@ static void fp_pace(int k, int64_t due, uint64_t v)
     while (fp_now_ns() < at) {
         YieldProcessor();
     }
+    return at;
+}
+
+/* Adaptive V-Sync (#554): a picture whose time was at, presented now, has
+ * missed the vsync it was for (the display's first after at, as the swap
+ * chain's statistics place them): shown at once with tearing, not a refresh
+ * later. On time, or no vsyncs known, it waits for its vsync as with V-Sync. */
+static bool fp_missed(int64_t at)
+{
+    const int64_t pd = P.sync_period, vs = P.sync_t, now = fp_now_ns();
+    if (pd <= 0 || !vs || !at || now <= at) {
+        return false;
+    }
+    const int64_t d = at - vs;
+    const int64_t n = d >= 0 ? (d + pd - 1) / pd : -((-d) / pd);
+    return now > vs + n * pd;
 }
 
 /* The display's vsyncs for source k's run, after a present: the driver's own
@@ -897,6 +946,7 @@ static int fp_present(int k, uint64_t v, unsigned i)
         return -1;
     }
     const bool vsync = g_sh->src[k].vsync != 0;
+    const bool adaptive = g_sh->src[k].vsync == 2 && P.tearing;
     const int64_t due = g_sh->src[k].due[i];
     /* A timed picture on a display the run's vblank keeps to (one a refresh,
      * or every few) is given for the next vsync in place of any still
@@ -956,15 +1006,17 @@ static int fp_present(int k, uint64_t v, unsigned i)
 #ifdef XBASED_DEVCTL
         const int64_t dd_ready = fp_now_ns();
 #endif
-        fp_pace(k, due, v);
+        const int64_t at = fp_pace(k, due, v);
+        const bool torn = adaptive && fp_missed(at);
+        const UINT interval = vsync && !newest && !torn ? 1 : 0;
 #ifdef XBASED_DEVCTL
         fp_dev_shown();
         LARGE_INTEGER dd0;
         QueryPerformanceCounter(&dd0);
 #endif
-        hr = IDXGISwapChain3_Present(P.sc, vsync && !newest ? 1 : 0, !vsync && P.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        hr = IDXGISwapChain3_Present(P.sc, interval, (!vsync || torn) && P.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
 #ifdef XBASED_DEVCTL
-        fp_dev_present(dd0.QuadPart, vsync && !newest ? 1 : 0, due, dd_ready, s->lead_ns);
+        fp_dev_present(dd0.QuadPart, interval, due, dd_ready, s->lead_ns);
 #endif
     } else {
 #ifdef XBASED_DEVCTL
@@ -1384,6 +1436,10 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_FRAME_TOGGLE:
         set_fullscreen(!g_fs);
         return 0;
+    case WM_FRAME_SET:
+        set_fs60((w & 2) != 0);
+        set_fullscreen((w & 1) != 0);
+        return 0;
     case WM_FRAME_CLOSE:
         hand_back((HWND)w);     /* (the window to hand the screen to, else none) */
         ShowWindow(h, SW_HIDE);
@@ -1649,6 +1705,11 @@ void nc_frame_toggle_fullscreen(void *frame)
     PostMessageA((HWND)frame, WM_FRAME_TOGGLE, 0, 0);
 }
 
+void nc_frame_set_fullscreen(void *frame, bool fullscreen, bool fs60)
+{
+    PostMessageA((HWND)frame, WM_FRAME_SET, (fullscreen ? 1 : 0) | (fs60 ? 2 : 0), 0);
+}
+
 bool nc_frame_minimized(void *frame)
 {
     return IsIconic((HWND)frame) != 0;
@@ -1677,6 +1738,7 @@ void nc_frame_close(void *frame, void *to)
 #define FRAME_WAIT_MS   10000
 #define FRAME_MSG_TOGGLE 1
 #define FRAME_MSG_CLOSE  2
+#define FRAME_MSG_SET    3    /* l[1]: 1 full screen, 2 fsrate=60 */
 
 /* Xlib's calls by name (SDL loads the library too; no link of our own: a
  * desktop without X11 still starts) */
@@ -1767,6 +1829,7 @@ static unsigned children(Display *d, Window f, Window *top)
 
 static Atom g_msg_atom, g_min_atom;
 static volatile int g_toggle, g_quit, g_refocus;
+static volatile int g_set = -1;     /* FRAME_MSG_SET's, until taken */
 static Window g_fw;
 
 static bool frame_hook(void *ud, XEvent *e)
@@ -1788,10 +1851,40 @@ static bool frame_hook(void *ud, XEvent *e)
             g_toggle = 1;
         } else if (e->xclient.data.l[0] == FRAME_MSG_CLOSE) {
             g_quit = 1;
+        } else if (e->xclient.data.l[0] == FRAME_MSG_SET) {
+            g_set = (int)(e->xclient.data.l[1] & 3);
         }
         return false;
     }
     return true;
+}
+
+/* Full screen's mode: fs60, the panel's highest mode a multiple of 60 Hz
+ * (win_main.c fs_mode's choice); else the desktop's */
+static void frame_fs_mode(SDL_Window *w, bool fs60)
+{
+    if (!fs60) {
+        SDL_SetWindowFullscreenMode(w, NULL);
+        return;
+    }
+    const SDL_DisplayID dd = SDL_GetDisplayForWindow(w);
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(dd);
+    int n = 0;
+    SDL_DisplayMode **ms = SDL_GetFullscreenDisplayModes(dd, &n);
+    const SDL_DisplayMode *best = NULL;
+    for (int i = 0; dm && ms && i < n; i++) {
+        const int k = (int)(ms[i]->refresh_rate / 60.0f + 0.5f);
+        if (ms[i]->w == dm->w && ms[i]->h == dm->h && k >= 1 && k <= 4 &&
+            ms[i]->refresh_rate <= dm->refresh_rate + 0.5f &&
+            SDL_fabsf(ms[i]->refresh_rate - 60.0f * (float)k) <= 0.6f * (float)k &&
+            (!best || ms[i]->refresh_rate > best->refresh_rate)) {
+            best = ms[i];
+        }
+    }
+    const int k0 = dm ? (int)(dm->refresh_rate / 60.0f + 0.5f) : 0;
+    const bool already = dm && k0 >= 1 && SDL_fabsf(dm->refresh_rate - 60.0f * (float)k0) <= 0.6f * (float)k0;
+    SDL_SetWindowFullscreenMode(w, already ? NULL : best);
+    SDL_free(ms);
 }
 
 /* the frame's process: an SDL window of its own on X11, the runs' windows
@@ -1829,27 +1922,7 @@ static int frame_run(int wfd, pid_t run, bool fs, bool fs60)
     g_fw = fw;
     SDL_SetX11EventHook(frame_hook, NULL);
     if (fs) {
-        if (fs60) {
-            /* the panel's highest mode a multiple of 60 Hz (win_main.c fs_mode's choice) */
-            const SDL_DisplayID dd = SDL_GetDisplayForWindow(w);
-            const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(dd);
-            int n = 0;
-            SDL_DisplayMode **ms = SDL_GetFullscreenDisplayModes(dd, &n);
-            const SDL_DisplayMode *best = NULL;
-            for (int i = 0; dm && ms && i < n; i++) {
-                const int k = (int)(ms[i]->refresh_rate / 60.0f + 0.5f);
-                if (ms[i]->w == dm->w && ms[i]->h == dm->h && k >= 1 && k <= 4 &&
-                    ms[i]->refresh_rate <= dm->refresh_rate + 0.5f &&
-                    SDL_fabsf(ms[i]->refresh_rate - 60.0f * (float)k) <= 0.6f * (float)k &&
-                    (!best || ms[i]->refresh_rate > best->refresh_rate)) {
-                    best = ms[i];
-                }
-            }
-            const int k0 = dm ? (int)(dm->refresh_rate / 60.0f + 0.5f) : 0;
-            const bool already = dm && k0 >= 1 && SDL_fabsf(dm->refresh_rate - 60.0f * (float)k0) <= 0.6f * (float)k0;
-            SDL_SetWindowFullscreenMode(w, already ? NULL : best);
-            SDL_free(ms);
-        }
+        frame_fs_mode(w, fs60);
         SDL_SetWindowFullscreen(w, true);
     }
     char v[32];
@@ -1914,6 +1987,13 @@ static int frame_run(int wfd, pid_t run, bool fs, bool fs60)
         if (g_toggle) {
             g_toggle = 0;
             SDL_SetWindowFullscreen(w, !(SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN));
+        }
+        if (g_set >= 0) {
+            /* the in-game menu's full screen and refresh (#567) */
+            const int set = g_set;
+            g_set = -1;
+            frame_fs_mode(w, (set & 2) != 0);
+            SDL_SetWindowFullscreen(w, (set & 1) != 0);
         }
         if (g_refocus) {
             /* the keyboard to the run (its window the topmost child) */
@@ -2070,7 +2150,7 @@ void nc_frame_raise(void *frame, SDL_Window *child)
     X.Flush(d);
 }
 
-static void send_msg(void *frame, long what)
+static void send_msg(void *frame, long what, long arg)
 {
     Display *d = g_child ? x_display(g_child) : NULL;
     if (!d) {
@@ -2083,13 +2163,19 @@ static void send_msg(void *frame, long what)
     m.xclient.message_type = X.InternAtom(d, "_XBASED_FRAME", False);
     m.xclient.format = 32;
     m.xclient.data.l[0] = what;
+    m.xclient.data.l[1] = arg;
     X.SendEvent(d, (Window)(uintptr_t)frame, False, NoEventMask, &m);
     X.Flush(d);
 }
 
 void nc_frame_toggle_fullscreen(void *frame)
 {
-    send_msg(frame, FRAME_MSG_TOGGLE);
+    send_msg(frame, FRAME_MSG_TOGGLE, 0);
+}
+
+void nc_frame_set_fullscreen(void *frame, bool fullscreen, bool fs60)
+{
+    send_msg(frame, FRAME_MSG_SET, (fullscreen ? 1 : 0) | (fs60 ? 2 : 0));
 }
 
 bool nc_frame_minimized(void *frame)
@@ -2118,7 +2204,7 @@ void nc_frame_close(void *frame, void *to)
 {
     (void)to;   /* the window manager gives the dashboard's window the focus */
     if (frame) {
-        send_msg(frame, FRAME_MSG_CLOSE);
+        send_msg(frame, FRAME_MSG_CLOSE, 0);
     }
 }
 

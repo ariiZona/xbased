@@ -5,8 +5,8 @@
  * from the D3DPIXELSHADERDEF); the combiner constants are push constants.
  *
  * Interface: inputs location 0 vDiffuse, 1 vSpecular, 2..5 vTex0..3, 6 vFog,
- * 22 vSnap (flat: ff.h HLE_TEXEL_EDGE_GLSL) (as vsh.h / ff.h); set 0 bindless
- * images and samplers; HleFfPush.
+ * 22 vSnap (noperspective: ff.h HLE_TEXEL_EDGE_GLSL) (as vsh.h / ff.h); set 0
+ * bindless images and samplers; HleFfPush.
  */
 #ifndef HW_XBOX_HLE_SHADER_PSH_H
 #define HW_XBOX_HLE_SHADER_PSH_H

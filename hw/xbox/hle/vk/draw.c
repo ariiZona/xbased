@@ -152,20 +152,24 @@ typedef struct FixedImg {
     uint32_t layout[3];
 } FixedImg;
 
-/* A draw's own set (fixed_bind): its stages' slots and samplers */
+/* A draw's own set (fixed_bind): its stages' slots, each by the id its last
+ * write gave it (a view handle can come back for another image once the
+ * first is destroyed, an id never does), and their samplers (never
+ * destroyed). Words alone: hashed and compared as such. */
 typedef struct FixedKey {
-    FixedImg img[HLE_FF_STAGES];
+    uint64_t id[HLE_FF_STAGES];
     VkSampler smp[HLE_FF_STAGES];
 } FixedKey;
+_Static_assert(sizeof(FixedKey) % 8 == 0, "fx_hash takes words");
 
 #ifdef XBASED_DOZEN
 /* the Xbox's D3D12 driver finds a descriptor's heap by the 64 KB block it
  * sits in: a pool past 4095 descriptors of one kind (16 bytes each) gets
  * the wrong heap, SVC Chaos crashed on its 819th set's samplers */
-#define FX_POOLS 64                     /* a command buffer's pools of draw sets */
+#define FX_POOLS 64                     /* a generation's pools of draw sets */
 #define FX_SETS  256                    /* sets a pool: 3072 images, 1280 samplers */
 #else
-#define FX_POOLS 16                     /* a command buffer's pools of draw sets */
+#define FX_POOLS 16                     /* a generation's pools of draw sets */
 #define FX_SETS  1024                   /* sets a pool */
 #endif
 
@@ -174,15 +178,21 @@ static struct {
     VkDescriptorSetLayout dsl;          /* caps.bindless off: the draws' own sets' */
     VkDescriptorPool pool;
     VkDescriptorSet set;
-    /* caps.bindless off: the slots (write_slot_layout3), and the draws' sets,
-     * made from pools per command buffer in flight (hle_draw_slot) */
+    /* caps.bindless off: the slots (write_slot_layout3), and the draws' sets */
     FixedImg *mirror;
+    uint64_t *mirror_id, next_id;       /* each slot's last write's id (FixedKey) */
+    /* the draws' sets, kept from one command buffer to the next: a
+     * generation of pools until they are full, then a free one; the full one
+     * is reset once every command buffer that may bind its sets has
+     * completed (hle_draw_slot). As many as command buffers in flight: a
+     * generation filled in each still finds a free one. */
     struct {
         VkDescriptorPool pool[FX_POOLS];
         unsigned npool, cur;
         GHashTable *sets;               /* FixedKey -> VkDescriptorSet */
+        unsigned retire;                /* recordings to start till its reset (0: none) */
     } fx[HLE_FRAMES];
-    unsigned fxslot;
+    unsigned fxgen;                     /* the one sets are made in */
     uint64_t fx_sets;                   /* made */
     VkPipelineLayout layout;
     uint32_t next_slot;
@@ -352,6 +362,9 @@ static void write_slot_layout3(uint32_t slot, VkImageView view, VkImageView cube
         for (unsigned i = 0; i < 3 && slot < HLE_MAX_IMAGES; i++) {
             g_dr.mirror[slot].v[i] = ii[i].imageView;
             g_dr.mirror[slot].layout[i] = ii[i].imageLayout;
+        }
+        if (slot < HLE_MAX_IMAGES) {
+            g_dr.mirror_id[slot] = ++g_dr.next_id;  /* the sets made from its last views: not again */
         }
         return;
     }
@@ -535,17 +548,23 @@ static void push_block(VkCommandBuffer cb, const HleFfPush *pc)
 
 static guint fx_hash(gconstpointer k)
 {
-    const uint8_t *b = k;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < sizeof(FixedKey); i++) {
-        h = (h ^ b[i]) * 16777619u;
+    const uint64_t *w = k;
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (size_t i = 0; i < sizeof(FixedKey) / 8; i++) {
+        h = (h ^ w[i]) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 29;
     }
-    return h;
+    return (guint)(h ^ (h >> 32));
 }
 
 static gboolean fx_equal(gconstpointer a, gconstpointer b)
 {
-    return memcmp(a, b, sizeof(FixedKey)) == 0;
+    const uint64_t *x = a, *y = b;
+    uint64_t d = 0;
+    for (size_t i = 0; i < sizeof(FixedKey) / 8; i++) {
+        d |= x[i] ^ y[i];
+    }
+    return d == 0;
 }
 
 /* caps.bindless off: set 0 is a draw's own (fixed_bind): its stages' images
@@ -566,18 +585,41 @@ static bool fixed_init(void)
         return false;
     }
     g_dr.mirror = g_new0(FixedImg, HLE_MAX_IMAGES);
-    for (unsigned i = 0; i < HLE_FRAMES; i++) {
+    g_dr.mirror_id = g_new0(uint64_t, HLE_MAX_IMAGES);
+    for (unsigned i = 0; i < ARRAY_SIZE(g_dr.fx); i++) {
         g_dr.fx[i].sets = g_hash_table_new_full(fx_hash, fx_equal, g_free, NULL);
     }
     hle_log("xbased-hle-back", "no descriptor indexing: each draw's textures in a set of its "
-            "own (%u a pool, up to %u pools a command buffer)", FX_SETS, FX_POOLS);
+            "own, kept for later draws (%u a pool, up to %u pools a generation)", FX_SETS, FX_POOLS);
     return true;
 }
 
-/* k's set in the current command buffer's pools, made the first time */
-static VkDescriptorSet fixed_set(const FixedKey *k)
+/* A full generation of draw sets left (none made in it from now on), a free
+ * one taken: false while all the others wait for their reset */
+static bool fx_next_gen(void)
 {
-    __typeof__(g_dr.fx[0]) *f = &g_dr.fx[g_dr.fxslot];
+    for (unsigned i = 1; i < ARRAY_SIZE(g_dr.fx); i++) {
+        const unsigned n = (g_dr.fxgen + i) % ARRAY_SIZE(g_dr.fx);
+        if (!g_dr.fx[n].retire) {
+            g_dr.fx[g_dr.fxgen].retire = HLE_FRAMES;
+            g_dr.fxgen = n;
+            return true;
+        }
+    }
+    static bool s_said;
+    if (!s_said) {
+        s_said = true;
+        hle_log("xbased-hle-back", "draw sets: %u made within %u command buffers: later draws "
+                "keep the last textures till the older ones complete (logged once)",
+                (unsigned)ARRAY_SIZE(g_dr.fx) * FX_POOLS * FX_SETS, HLE_FRAMES);
+    }
+    return false;
+}
+
+/* k's set (img: its slots' views), made the first time */
+static VkDescriptorSet fixed_set(const FixedKey *k, const FixedImg *const *img)
+{
+    __typeof__(g_dr.fx[0]) *f = &g_dr.fx[g_dr.fxgen];
     VkDescriptorSet set = (VkDescriptorSet)g_hash_table_lookup(f->sets, k);
     if (set) {
         return set;
@@ -593,13 +635,11 @@ static VkDescriptorSet fixed_set(const FixedKey *k)
                 .poolSizeCount = 2, .pPoolSizes = ps };
             if (f->npool == FX_POOLS ||
                 T.vkCreateDescriptorPool(g_hvk.dev, &pci, NULL, &f->pool[f->npool]) != VK_SUCCESS) {
-                static bool s_said;
-                if (!s_said) {
-                    s_said = true;
-                    hle_log("xbased-hle-back", "draw sets: a command buffer's %u are used up: its "
-                            "later draws keep the last textures (logged once)", FX_POOLS * FX_SETS);
+                if (!f->npool || !fx_next_gen()) {
+                    return VK_NULL_HANDLE;
                 }
-                return VK_NULL_HANDLE;
+                f = &g_dr.fx[g_dr.fxgen];
+                continue;
             }
             f->npool++;
         }
@@ -619,8 +659,8 @@ static VkDescriptorSet fixed_set(const FixedKey *k)
     VkDescriptorImageInfo ii[3][HLE_FF_STAGES], si[1 + HLE_FF_STAGES];
     for (unsigned s = 0; s < HLE_FF_STAGES; s++) {
         for (unsigned v = 0; v < 3; v++) {
-            ii[v][s] = (VkDescriptorImageInfo){ .imageView = k->img[s].v[v],
-                                                .imageLayout = (VkImageLayout)k->img[s].layout[v] };
+            ii[v][s] = (VkDescriptorImageInfo){ .imageView = img[s]->v[v],
+                                                .imageLayout = (VkImageLayout)img[s]->layout[v] };
         }
         si[1 + s] = (VkDescriptorImageInfo){ .sampler = k->smp[s] };
     }
@@ -652,13 +692,18 @@ void hle_draw_slot(unsigned slot)
     if (g_dr.fb_pooled && g_dr.fbpool[g_dr.fbslot]) {
         T.vkResetDescriptorPool(g_hvk.dev, g_dr.fbpool[g_dr.fbslot], 0);
     }
-    if (!g_hvk.caps.bindless && g_dr.mirror) {  /* its previous recording has completed */
-        __typeof__(g_dr.fx[0]) *f = &g_dr.fx[g_dr.fxslot = slot % HLE_FRAMES];
-        g_hash_table_remove_all(f->sets);
-        for (unsigned i = 0; i < f->npool; i++) {
-            T.vkResetDescriptorPool(g_hvk.dev, f->pool[i], 0);
+    /* a generation left HLE_FRAMES recordings ago: those have completed (each
+     * slot's previous one has when it starts again), its sets are bound in
+     * none still running */
+    for (unsigned i = 0; !g_hvk.caps.bindless && i < ARRAY_SIZE(g_dr.fx); i++) {
+        __typeof__(g_dr.fx[0]) *f = &g_dr.fx[i];
+        if (f->retire && --f->retire == 0) {
+            g_hash_table_remove_all(f->sets);
+            for (unsigned p = 0; p < f->npool; p++) {
+                T.vkResetDescriptorPool(g_hvk.dev, f->pool[p], 0);
+            }
+            f->cur = 0;
         }
-        f->cur = 0;
     }
 }
 
@@ -962,9 +1007,40 @@ static void pipe_gone(const HleRetired *e, void *ctx)
     T.vkDestroyPipeline(g_hvk.dev, (VkPipeline)(uintptr_t)e->h[0], NULL);
 }
 
+/* Retired textures go a few at a time (#588). Each is its own allocation,
+ * and freeing one cost the driver 0.2 to 1 ms here (Windows): Forza's
+ * texture table, full every ~10 s after a few races, let 352 go at once,
+ * a stall of tens of ms on the render thread each time, felt as a hitch. A bucket of the render thread's time
+ * (an eighth of the time passing, 2 ms at most at once) pays for them,
+ * the cost of one measured as they go; a full table still frees all. */
+static int64_t g_reap_tokens, g_reap_at, g_gone_ns = 200000;
+static unsigned g_tex_due;              /* completed but not destroyed yet */
+
+bool hle_draw_tex_due(void)
+{
+    return g_tex_due != 0;
+}
+
 void hle_draw_tex_reap(uint64_t completed)
 {
-    hle_retire_reap(&g_retire, completed, retired_gone, NULL);
+    const int64_t now = hle_now_ns();
+    g_reap_tokens += (now - g_reap_at) / 8;
+    g_reap_at = now;
+    if (g_reap_tokens > 2000000) {
+        g_reap_tokens = 2000000;
+    }
+    const unsigned n0 = g_retire.n;
+    const unsigned step = g_reap_tokens > 0 ? (unsigned)(g_reap_tokens / g_gone_ns) : 0;
+    g_tex_due = hle_retire_reap_n(&g_retire, completed, step ? step : (g_reap_tokens > 0), retired_gone, NULL);
+    const unsigned freed = n0 - g_retire.n;
+    if (freed) {
+        const int64_t spent = hle_now_ns() - now;
+        g_reap_tokens -= spent;
+        g_gone_ns = (3 * g_gone_ns + spent / freed) / 4;
+        if (g_gone_ns < 1000) {
+            g_gone_ns = 1000;
+        }
+    }
     hle_retire_reap(&g_pipe_retire, completed, pipe_gone, NULL);
 }
 
@@ -979,7 +1055,9 @@ static void retire_full(HleRetireTab *t, void *ctx)
     (void)t;
     (void)ctx;
     hle_tl_wait(hle_tl_submitted());            /* everything before is done */
-    hle_draw_tex_reap(hle_tl_completed());
+    hle_retire_reap(&g_retire, hle_tl_completed(), retired_gone, NULL);   /* all of them, now */
+    g_tex_due = 0;
+    hle_retire_reap(&g_pipe_retire, hle_tl_completed(), pipe_gone, NULL);
 }
 
 /* An image (0: none) and a slot let go. The table full, everything submitted
@@ -1056,6 +1134,12 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
             if (!g_dr.tex[i].id) {
                 t = &g_dr.tex[i];
             }
+        }
+        if (t && !g_nfree_slot && g_dr.next_slot >= HLE_MAX_IMAGES && g_tex_due) {
+            /* the slots wait with the textures done with (hle_draw_tex_reap's
+             * pace, #588): those the GPU is through with go now */
+            hle_retire_reap(&g_retire, hle_tl_completed(), retired_gone, NULL);
+            g_tex_due = 0;
         }
         if (!t || (!g_nfree_slot && g_dr.next_slot >= HLE_MAX_IMAGES)) {
             static unsigned s_full;
@@ -2181,6 +2265,16 @@ typedef struct DsKey {
     uint16_t stride[HLE_DRAW_MAX_BIND]; /* caps.vids off too */
     /* eds2: */
     uint8_t bias;
+#ifdef XBASED_DOZEN
+    /* Dozen: the stencil masks and depth offsets too. D3D12 keeps them in its
+     * pipeline states, and with them dynamic Dozen made every state at the
+     * draw that first used it, on the thread recording the frame: none of
+     * them in the build threads or the start's prebuild, all of them again in
+     * each run (Rayman 3 stopped for 100-500 ms at a time on the Series X,
+     * its cache warm) */
+    uint8_t smask, swmask;
+    float zofs, zslope;
+#endif
 } DsKey;
 
 /* PipeKey.wmask: past the colour write mask, the pipeline's draws sample their
@@ -2399,7 +2493,11 @@ static bool uber_join(int i, const PipeKey *kf, const uint32_t *tok, uint32_t ns
  * being built rather than building it again. The front end goes on while the
  * render thread builds, so a burst's later draws come in during its first
  * builds (0.5 s for Conker's 46). A key guessed wrong (a texture not uploaded
- * yet, a target not made yet) only costs those threads' time. */
+ * yet, a target not made yet) only costs those threads' time. Without
+ * libraries (no parts: the Xbox's Dozen) the threads build the pipelines
+ * whole, and a draw waits for its own being built there rather than building
+ * it again: on the Series X a new screen's first frame built them one after
+ * another on the render thread, Rayman 3's nine new ones in 0.4 s. */
 #define AHEAD_THREADS 6
 #define AHEAD_QUEUE   512
 #define AHEAD_SEEN    16384             /* keys queued, a power of two */
@@ -2407,7 +2505,9 @@ static bool uber_join(int i, const PipeKey *kf, const uint32_t *tok, uint32_t ns
 /* A job: the pipeline's parts (gpl.c) for the draws to link; a key the
  * interpreters draw meanwhile, kept for its entry (h); one of the interpreters'
  * pipelines (h: g_ub's key) */
-enum { AH_PARTS, AH_KEEP, AH_UBER };
+enum { AH_PARTS, AH_KEEP, AH_UBER, AH_FULL, AH_DROP };    /* AH_FULL: whole (no
+                                                             * parts), AH_DROP:
+                                                             * taken back */
 
 typedef struct AheadJob {
     PipeKey key;
@@ -2440,6 +2540,8 @@ static struct {
     uint64_t seen[AHEAD_SEEN];
     unsigned nseen;
     HleThread th[AHEAD_THREADS];
+    uint64_t busy[AHEAD_THREADS];       /* AH_FULL: the key each thread builds (0 none) */
+    HleCond cv_done;                    /* (one done: ahead_take) */
     AheadDone *done;
     int ndone;                          /* (atomic: the render thread's look) */
 } g_ah;
@@ -2460,7 +2562,7 @@ static bool ahead_push_ff(const PipeKey *k, const uint32_t *tok, uint32_t ns, ui
 
 static void *ahead_main(void *opaque)
 {
-    (void)opaque;
+    const unsigned me = (unsigned)(uintptr_t)opaque;
     t_ahead = true;
     /* below the emulation's threads, as the workers are: on a host of few
      * threads the look-ahead's builds took the CPU from the game (a 2-thread
@@ -2476,6 +2578,13 @@ static void *ahead_main(void *opaque)
         *j = g_ah.q[g_ah.qh];
         g_ah.qh = (g_ah.qh + 1) % AHEAD_QUEUE;
         g_ah.qn--;
+        if (j->kind == AH_DROP) {       /* (the render thread built it) */
+            g_free(j->tok);
+            g_free(j);
+            __atomic_fetch_sub(&g_ah_work, 1, __ATOMIC_RELAXED);
+            continue;
+        }
+        g_ah.busy[me] = j->kind == AH_FULL ? j->h : 0;
         hle_mutex_unlock(&g_ah.mu);
         VkPipeline p = VK_NULL_HANDLE;
         t_uber = j->kind == AH_UBER ? 1 + j->ff : 0;
@@ -2493,7 +2602,7 @@ static void *ahead_main(void *opaque)
             d->vsh = j->key.vsh;
             d->p = p;
             d->kind = j->kind;
-            if (j->kind == AH_KEEP && p) {
+            if ((j->kind == AH_KEEP || j->kind == AH_FULL) && p) {
                 d->key = j->key;
                 d->tok = j->tok;
                 d->nslots = j->nslots;
@@ -2502,7 +2611,9 @@ static void *ahead_main(void *opaque)
             hle_mutex_lock(&g_ah.mu);
             d->next = g_ah.done;
             g_ah.done = d;
+            g_ah.busy[me] = 0;
             __atomic_fetch_add(&g_ah.ndone, 1, __ATOMIC_RELEASE);
+            hle_cond_broadcast(&g_ah.cv_done);
             hle_mutex_unlock(&g_ah.mu);
         }
         g_free(j->tok);
@@ -2548,7 +2659,50 @@ static void dry_note(const PipeKey *k)
     if ((want->vsh && !tok) || !ahead_first(h)) {
         return;
     }
-    ahead_push(want, tok, ns, AH_PARTS, h);
+    ahead_push(want, tok, ns, hle_gpl_on() ? AH_PARTS : AH_FULL, h);
+}
+
+/* (render thread) the pipeline of key h from the look-ahead's threads, waited
+ * for while one builds it; false if none has it (a job still queued taken
+ * back: the caller builds it) */
+static bool ahead_take(uint64_t h, VkPipeline *p)
+{
+    if (!g_ah.started || hle_gpl_on()) {
+        return false;
+    }
+    bool got = false;
+    hle_mutex_lock(&g_ah.mu);
+    for (;;) {
+        for (AheadDone **pd = &g_ah.done; *pd; pd = &(*pd)->next) {
+            AheadDone *d = *pd;
+            if (d->kind == AH_FULL && d->h == h) {
+                *pd = d->next;
+                *p = d->p;
+                g_free(d->tok);
+                g_free(d);
+                got = true;
+                break;
+            }
+        }
+        bool busy = false;
+        for (unsigned i = 0; i < AHEAD_THREADS && !got; i++) {
+            busy |= g_ah.busy[i] == h;
+        }
+        if (got || !busy) {
+            break;
+        }
+        hle_cond_wait(&g_ah.cv_done, &g_ah.mu);
+    }
+    if (!got) {
+        for (unsigned i = 0; i < g_ah.qn; i++) {
+            AheadJob *j = &g_ah.q[(g_ah.qh + i) % AHEAD_QUEUE];
+            if (j->h == h && j->kind == AH_FULL) {
+                j->kind = AH_DROP;
+            }
+        }
+    }
+    hle_mutex_unlock(&g_ah.mu);
+    return got;
 }
 
 /* (render thread) a job to the look-ahead's threads (started at the first);
@@ -2563,11 +2717,12 @@ static bool ahead_push_ff(const PipeKey *k, const uint32_t *tok, uint32_t ns, ui
     if (!g_ah.started) {
         hle_mutex_init(&g_ah.mu);
         hle_cond_init(&g_ah.cv);
+        hle_cond_init(&g_ah.cv_done);
         /* the host's threads beyond the emulation's, AHEAD_THREADS at most, one at
          * least (six on any host before, beside the emulation's own six) */
         const unsigned na = MIN(hle_pipe_spare_threads(1), (unsigned)AHEAD_THREADS);
         for (unsigned i = 0; i < na; i++) {
-            hle_thread_create(&g_ah.th[i], "hle.ahead", ahead_main, NULL, HLE_THREAD_DETACHED);
+            hle_thread_create(&g_ah.th[i], "hle.ahead", ahead_main, (void *)(uintptr_t)i, HLE_THREAD_DETACHED);
         }
         hle_pipe_set_yield(ahead_yield);
         g_ah.started = true;
@@ -2658,7 +2813,7 @@ static void ahead_maybe(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("XBASED_HLE_AHEAD");
-        on = !(e && *e && atoi(e) == 0) && hle_gpl_on();    /* (parts to build: gpl.c) */
+        on = !(e && *e && atoi(e) == 0);   /* (parts to build, gpl.c, or whole ones) */
     }
     if (on && !g_dry) {
         hle_back_ahead();
@@ -3130,7 +3285,16 @@ static void ahead_collect(void)
     hle_mutex_unlock(&g_ah.mu);
     while (d) {
         AheadDone *next = d->next;
-        if (d->kind == AH_KEEP) {
+        if (d->kind == AH_FULL) {
+            /* built ahead of its draw: there when it comes */
+            if (d->p && pipe_lookup(d->h) < 0 && g_dr.npipes < HLE_MAX_PIPES) {
+                pipe_add(d->h, d->p, PIPE_READY);
+                g_dr.compiles++;
+                hle_pipe_record(d->h, &d->key, d->vsh, d->tok, d->nslots);
+            } else if (d->p) {
+                T.vkDestroyPipeline(g_hvk.dev, d->p, NULL);
+            }
+        } else if (d->kind == AH_KEEP) {
             const int i = pipe_lookup(d->h);
             if (i >= 0 && g_dr.pipes[i].state == PIPE_AHEAD) {
                 HlePipe *e = &g_dr.pipes[i];
@@ -3218,7 +3382,11 @@ static VkPipeline pipeline_new(const PipeKey *k, uint64_t h, const HleVkSurf *ta
         g_dr.inplace++;
         uint32_t pa = hle_hitch_enter(HLE_ACT_COMPILE);
         __atomic_fetch_add(&g_rt_build, 1, __ATOMIC_RELAXED);
-        r = pipeline_build(k, tok, nslots, false, &p);
+        if (ahead_take(h, &p)) {
+            r = p ? HLE_PB_OK : HLE_PB_FAILED;  /* (the look-ahead's, whole) */
+        } else {
+            r = pipeline_build(k, tok, nslots, false, &p);
+        }
         __atomic_fetch_sub(&g_rt_build, 1, __ATOMIC_RELAXED);
         hle_hitch_leave(pa);
     }
@@ -3331,6 +3499,12 @@ static bool dyn_kept(VkDynamicState d)
     case VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE:
     case VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE:
         return g_hvk.caps.eds2;
+#ifdef XBASED_DOZEN
+    case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK:
+    case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK:
+    case VK_DYNAMIC_STATE_DEPTH_BIAS:
+        return false;                   /* (DsKey) */
+#endif
     default:
         return true;
     }
@@ -3816,6 +3990,12 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
         if (!g_hvk.caps.eds2) {
             rs.depthBiasEnable = k->ds.bias;    /* primitive restart off: no strip batches */
         }
+#ifdef XBASED_DOZEN
+        ds.front.compareMask = ds.back.compareMask = k->ds.smask;
+        ds.front.writeMask = ds.back.writeMask = k->ds.swmask;
+        rs.depthBiasConstantFactor = k->ds.zofs;
+        rs.depthBiasSlopeFactor = k->ds.zslope;
+#endif
         VkFormat cf = (VkFormat)k->cfmt, df = (VkFormat)k->dfmt;
         bool stencil = df == VK_FORMAT_D24_UNORM_S8_UINT || df == VK_FORMAT_D32_SFLOAT_S8_UINT;
         VkPipelineRenderingCreateInfo ri = {
@@ -3975,6 +4155,9 @@ static void pipe_async_init(void)
     const HleCaps *c = &g_hvk.caps;
     g_key_bytes = !c->eds1 || !c->eds2 ? sizeof(PipeKey)
                   : c->vids ? offsetof(PipeKey, vi) : offsetof(PipeKey, ds);
+#ifdef XBASED_DOZEN
+    g_key_bytes = sizeof(PipeKey);      /* DsKey's masks and offsets always the pipeline's there */
+#endif
     static char variant[16];
     snprintf(variant, sizeof(variant), "%s%s%s", c->vids ? "" : "-vi", c->eds1 ? "" : "-e1",
              c->eds2 ? "" : "-e2");
@@ -4930,6 +5113,7 @@ static struct {
     char path[512];
     int detail;                 /* the draw to detail; -2 - P: the frame's first of primitive P */
     bool detail_hit;
+    unsigned stn_seen;          /* (detail -1000000 - N: the frame's stencil draw N) */
     DcDraw *d;
     unsigned n;
     unsigned idx;               /* draws so far since the swap */
@@ -5267,6 +5451,7 @@ void hle_draw_devcap_swap(uint64_t swap)
         snprintf(g_dc.path, sizeof(g_dc.path), "%s", g_dc.req_path);
         g_dc.detail = g_dc.req_detail;
         g_dc.detail_hit = false;
+        g_dc.stn_seen = 0;
         g_dc.on = true;
         g_dc.n = 0;
         g_dc.frame = swap + 1;
@@ -5365,14 +5550,15 @@ void hle_draw_state_lost(void)
 static void fixed_bind(VkCommandBuffer cb, HleFfPush *pc)
 {
     FixedKey k;
-    memset(&k, 0, sizeof(k));
+    const FixedImg *img[HLE_FF_STAGES];
     for (unsigned s = 0; s < HLE_FF_STAGES; s++) {
-        uint32_t slot = pc->tex[s] & 0xFFFFu, smp = (pc->tex[s] >> 16) & 0x7FFFu;
-        k.img[s] = g_dr.mirror[MIN(slot, HLE_MAX_IMAGES - 1u)];
+        uint32_t slot = MIN(pc->tex[s] & 0xFFFFu, HLE_MAX_IMAGES - 1u), smp = (pc->tex[s] >> 16) & 0x7FFFu;
+        img[s] = &g_dr.mirror[slot];
+        k.id[s] = g_dr.mirror_id[slot];
         k.smp[s] = g_dr.smp[smp < g_dr.nsmp ? smp : 0].s;
         pc->tex[s] = s | (1u + s) << 16 | (pc->tex[s] & HLE_TEX_NEAREST);
     }
-    VkDescriptorSet set = fixed_set(&k);
+    VkDescriptorSet set = fixed_set(&k, img);
     if (set && (!g_rec.valid || g_rec.set0 != set)) {
         g_rec.set0 = set;
         T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dr.layout, 0, 1, &set,
@@ -6232,6 +6418,18 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     if (!g_hvk.caps.eds2) {
         k.ds.bias = bias;
     }
+#ifdef XBASED_DOZEN
+    {
+        /* (each only where it counts: a compare that always passes or never
+         * does reads no mask, ops that all keep write nothing) */
+        const bool reads = stn && sraw[3] != 0x200 && sraw[3] != 0x207;
+        const bool writes = stn && (stencil_op(sraw[0]) | stencil_op(sraw[1]) | stencil_op(sraw[2]));
+        k.ds.smask = reads ? (uint8_t)s->rs[RS_STENCILMASK] : 0xFF;
+        k.ds.swmask = writes ? (uint8_t)s->rs[RS_STENCILWRITEMASK] : 0xFF;
+        k.ds.zofs = bias ? zofs : 0.0f;
+        k.ds.zslope = bias ? zslope : 0.0f;
+    }
+#endif
     if (g_dry) {
         dry_note(&k);                   /* (the look-ahead: the key alone) */
         return;
@@ -6244,15 +6442,21 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     if (g_dc.on) {
         dc_rec(c, rt_id, ds_id, p ? (us >= 0 ? DC_INTERP : DC_OWN) : pending ? DC_PENDING : DC_FAILED,
                0, &k);
+        /* detail -1000000 - N: the frame's draw N of those testing stencil */
+        const bool by_stn = g_dc.detail <= -2000000
+                                ? stn && sraw[3] == (uint32_t)(-2000000 - g_dc.detail)
+                                : g_dc.detail <= -1000000 && stn &&
+                                      g_dc.stn_seen++ == (unsigned)(-1000000 - g_dc.detail);
         /* detail -1000 - T: the first draw sampling texture or surface T */
-        const bool by_tex = g_dc.detail <= -1000 &&
+        const bool by_tex = g_dc.detail <= -1000 && g_dc.detail > -1000000 &&
                             (c->tex[0] == (uint32_t)(-1000 - g_dc.detail) ||
                              c->tex[1] == (uint32_t)(-1000 - g_dc.detail) ||
                              c->tex[2] == (uint32_t)(-1000 - g_dc.detail) ||
                              c->tex[3] == (uint32_t)(-1000 - g_dc.detail));
         if (g_dc.detail >= 0 ? (int)g_dc.idx - 1 == g_dc.detail
                              : g_dc.detail <= -2 && !g_dc.detail_hit &&
-                                   (g_dc.detail <= -1000 ? by_tex : (int)c->prim == -2 - g_dc.detail)) {
+                                   (g_dc.detail <= -1000000 ? by_stn
+                                    : g_dc.detail <= -1000 ? by_tex : (int)c->prim == -2 - g_dc.detail)) {
             g_dc.detail_hit = true;
             dc_detail(c, &k);
         }
@@ -6372,9 +6576,12 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     memcpy(&pc.fog[3], &rect, 4);       /* (bits: HLE_NVRECT_GLSL) */
     /* the target's scale (point sizes, texel edges) and the scaled linear
      * surfaces' (stage_slot); antialiased: texel edges as they are, points
-     * as wide as the console's pixels (ff.h) */
+     * as wide as the console's pixels (ff.h); 2D points and lines where they
+     * are too (only a primitive's edges move to the console's pixels') */
+    const bool keep_place = aax > 1.0f || aay > 1.0f ||
+                            (two_d && c->prim <= VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
     pc.flags |= MIN(rs, 255u) << 16 | MIN(g_hle_rscale, 255u) << 24 |
-                (aax > 1.0f || aay > 1.0f ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u) |
+                (keep_place ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u) |
                 (aax > 1.0f ? HLE_AA_X2_FLAG : 0u) | (aay > 1.0f ? HLE_AA_Y2_FLAG : 0u);
     if (!g_hvk.caps.bindless) {
         fixed_bind(cb, &pc);            /* the textures a set of the draw's own */
@@ -6421,6 +6628,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         T.vkCmdSetDepthBiasEnable(cb, bias);
         g_dr.emits[EM_DYN]++;
     }
+#ifndef XBASED_DOZEN                    /* (Dozen: the pipeline's, DsKey) */
     {
         float bv[2] = { bias ? zofs : 0.0f, bias ? zslope : 0.0f };
         if (!g_rec.valid || memcmp(g_rec.bias, bv, sizeof(bv))) {
@@ -6429,6 +6637,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             g_dr.emits[EM_DYN]++;
         }
     }
+#endif
     if (REC_CHANGED(stn, stn) && eds1) {
         T.vkCmdSetStencilTestEnable(cb, stn);
         g_dr.emits[EM_DYN]++;
@@ -6446,6 +6655,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             }
         }
     }
+#ifndef XBASED_DOZEN                    /* (DsKey) */
     if (REC_CHANGED(smask, s->rs[RS_STENCILMASK] & 0xFF)) {
         T.vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, g_rec.smask);
         g_dr.emits[EM_DYN]++;
@@ -6454,6 +6664,9 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         T.vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, g_rec.swmask);
         g_dr.emits[EM_DYN]++;
     }
+#else
+    g_rec.swmask = s->rs[RS_STENCILWRITEMASK] & 0xFF;   /* (hle_surf_written below) */
+#endif
     if (REC_CHANGED(sref, s->rs[RS_STENCILREF] & 0xFF)) {
         T.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, g_rec.sref);
         g_dr.emits[EM_DYN]++;

@@ -65,9 +65,9 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 
 | Platform | File | |
 |---|---|---|
-| **Windows** 10/11 (x64) | `xbased-1.2.31-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
-| **Linux** (x86-64) | `xbased-1.2.31-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
-| **Xbox** Series X\|S (Developer Mode) | `xbased-1.2.31-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
+| **Windows** 10/11 (x64) | `xbased-1.2.32-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
+| **Linux** (x86-64) | `xbased-1.2.32-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.2.32-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
 You can get all three from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
@@ -342,12 +342,9 @@ xbased builds with clang and CMake on Windows (MSYS2 CLANG64) and on Linux.
 ## Credits
 
 - **xbased** is made by **[crazyriddler](https://github.com/crazyriddler)**,
-  who created it and maintains it. That covers the emulator for x86-64
-  Windows and Linux, the dashboard and front end, the game fixes (Fable, The
-  Thing, BloodRayne 2, NFL Fever 2004, Panzer Dragoon Orta and more),
-  internal resolution up to 8x, 5.1 audio, the automatic updates and every
-  release ([CHANGELOG.md](CHANGELOG.md)).
-- **[hakuX](https://github.com/rfandango/hakuX)**, the emulator xbased started from.
+  who created it and maintains it.
+- **[hakuX](https://github.com/rfandango/hakuX)** and **[xemu](https://xemu.app)**,
+  for serving as its base and reference.
 - Box art comes from the [libretro-thumbnails](https://github.com/libretro-thumbnails)
   project. The interface font is Play (SIL Open Font License).
 - [librashader](https://github.com/SnowflakePowered/librashader) (MPL-2.0)

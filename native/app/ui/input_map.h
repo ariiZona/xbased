@@ -116,6 +116,7 @@ typedef struct ImMap {
     float rumble_gain;          /* rumble: its strength, 1 = the game's own (0..3, the game's over the global) */
     uint8_t mode[4][IM_MODES];  /* each button's IM_MODE_* (mode.p1.a), with the mapping */
     bool dc_pause;          /* a player's controller gone mid-game: the menu (pad.dcpause, #400) */
+    bool bg_ignore;         /* the controllers not the game's while its window isn't in front (pad.bgignore, #592) */
     /* the mouse (#255): the stick it moves (mouse.stick: 0 none, 1 left, 2
      * right) and how fast (mouse.sens, 1 = 100%), the game's over the global */
     int mouse_stick;

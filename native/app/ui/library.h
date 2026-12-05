@@ -26,6 +26,7 @@ typedef struct LibGame {
     bool fav;               /* a favorite (first on the Games screen) */
     int64_t played;         /* when it was last played (time_t), 0 never */
     int64_t playtime;       /* how long it has been played, in seconds */
+    int order;              /* its place in the user's own order (1 the first), 0 none yet */
     /* the library's own (library.c): a file is an entry for good (its
      * pointer stays valid until lib_shutdown); one that went away, or a
      * second copy of a game and version another entry shows, isn't shown */
@@ -92,6 +93,9 @@ void lib_show_hidden(bool show);
 int lib_hidden_count(void);
 /* A favorite or not; played now (launched). Kept in custom.txt too. */
 void lib_set_favorite(LibGame *g, bool fav);
+/* The user's own order (#575): g put before `before` (NULL: last), the
+ * games numbered again (those not in it yet after the rest, by title). */
+void lib_order_move(LibGame *g, LibGame *before);
 void lib_set_played(LibGame *g);
 /* A session of g's ended after seconds of play: its time played grows. */
 void lib_add_playtime(LibGame *g, int64_t seconds);

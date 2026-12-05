@@ -72,6 +72,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "native/core/props.h"
@@ -297,7 +298,14 @@ static void game_options(const char *disc)
         add_arg("langfixed=1");
     }
     if (!cl_video && !cfg_get(&c, "video")) {
-        snprintf(a, sizeof(a), "video=0x%x", cc_video(&global));
+        /* the game's widescreen over the global flags (#593: its own
+         * setting, the rest still the global ones) */
+        const char *ws = cfg_get(&c, "widescreen");
+        unsigned flags = cc_video(&global);
+        if (ws) {
+            flags = strcmp(ws, "0") ? flags | 0x10000u : flags & ~0x10000u;
+        }
+        snprintf(a, sizeof(a), "video=0x%x", flags);
         add_arg(a);
     }
 }
@@ -398,6 +406,7 @@ static void saves_finish(void);
 /* The Xbox: the app closed by the console (its menu's Quit): no dashboard
  * after (exit_now) */
 static bool g_uwp_closed;
+static SDL_Window *g_dash_win;  /* the dashboard's window, a game after it in this process */
 #endif
 
 static _Noreturn void exit_now(int code)
@@ -666,6 +675,39 @@ static void pad_added(SDL_JoystickID id)
  * clicks, the hat the d-pad, axes 0-1 and 2-3 the sticks), so it becomes a
  * gamepad. gamecontrollerdb.txt beside the executable, if there, has the
  * right one for many more. */
+/* Not a controller though it comes up as a joystick: a keyboard's or mouse's
+ * extra interfaces (System Control, Consumer Control, a knob), touchpads,
+ * pen tablets; or a device with too few buttons for a pad. Given the generic
+ * layout, a Keychron keyboard's System Control took player 2, its resting
+ * axis held a direction, and the Tony Hawk games, which read every port,
+ * turned their menus by themselves (#581). */
+static bool not_a_controller(SDL_JoystickID id, const char *name)
+{
+    static const char *const words[] = {"keyboard", "mouse", "system control", "consumer control",
+                                        "touchpad", "trackpad", "wacom", "stylus"};
+    char low[128];
+    size_t n = 0;
+    for (; name && name[n] && n + 1 < sizeof(low); n++) {
+        low[n] = (char)tolower((unsigned char)name[n]);
+    }
+    low[n] = 0;
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+        if (strstr(low, words[i])) {
+            return true;
+        }
+    }
+    SDL_Joystick *j = SDL_OpenJoystick(id);
+    if (!j) {
+        return true;
+    }
+    const int buttons = SDL_GetNumJoystickButtons(j);
+    const int axes = SDL_GetNumJoystickAxes(j);
+    const int hats = SDL_GetNumJoystickHats(j);
+    SDL_CloseJoystick(j);
+    /* (a dance mat or an arcade panel: its directions buttons too, 8 and more) */
+    return buttons < 4 || (axes < 2 && hats < 1 && buttons < 8);
+}
+
 static void joystick_added(SDL_JoystickID id)
 {
     if (SDL_IsGamepad(id)) {
@@ -674,6 +716,10 @@ static void joystick_added(SDL_JoystickID id)
     char guid[64];
     SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
     const char *name = SDL_GetJoystickNameForID(id);
+    if (not_a_controller(id, name)) {
+        nc_log("xbased-app", "joystick \"%s\" (%s) left out: not a controller", name ? name : "?", guid);
+        return;
+    }
     char map[512];
     snprintf(map, sizeof(map),
              "%s,%s,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,"
@@ -759,6 +805,30 @@ static bool pad_in_shortcut(SDL_Gamepad *pad)
     return pad_guide_held(pad);
 }
 
+/* The run's window in front. Inside the session's frame (Windows) its focus
+ * events don't come: the frame is the window activated, the run's a child
+ * of it, so the window in front is asked (#592; "Mute in background" never
+ * muted there). On its own, or X11's frame, SDL's events say. */
+static bool g_front = true;
+
+static bool run_front(bool focused)
+{
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    if (g_frame && g_nw.hwnd) {
+        const HWND fg = GetForegroundWindow(), c = (HWND)g_nw.hwnd;
+        return fg && (fg == (HWND)g_frame || fg == c || IsChild(fg, c));
+    }
+#endif
+    return focused;
+}
+
+#if defined(_WIN32) && !defined(XBASED_UWP)
+static bool menu_front(void)    /* (the in-game menu's, dash_set_front_hook) */
+{
+    return run_front(true);
+}
+#endif
+
 static void update_pads(bool focused)
 {
     const bool *keys = SDL_GetKeyboardState(NULL);
@@ -778,10 +848,13 @@ static void update_pads(bool focused)
         g_hk_any_eaten = any;
         keys = kept;
     }
+    /* the controllers another program's while the window is behind it,
+     * when asked (pad.bgignore, #592): the game's at rest, no rumble */
+    const bool pads = g_front || !g_map.bg_ignore;
     for (unsigned i = 0; i < 4; i++) {
         NcPadState s;
         memset(&s, 0, sizeof(s));
-        SDL_Gamepad *pad = player_pad((int)i);
+        SDL_Gamepad *pad = pads ? player_pad((int)i) : NULL;
         /* the keyboard: player 1 on auto, any player set to it */
         const bool kb = focused && (g_map.device[i] == -1 || (i == 0 && g_map.device[i] == 0));
         ImPad m;
@@ -806,10 +879,11 @@ static void update_pads(bool focused)
         nc_pad_set(i, &s);
         uint16_t l = 0, r = 0;
         nc_pad_rumble(i, &l, &r);
-        l = im_rumble(&g_map, l);       /* at the strength set (#543) */
-        r = im_rumble(&g_map, r);
-        if (pad && (l != g_rumble[i][0] || r != g_rumble[i][1])) {
-            SDL_RumbleGamepad(pad, l, r, l || r ? 1000 : 0);
+        l = pads ? im_rumble(&g_map, l) : 0;   /* at the strength set (#543) */
+        r = pads ? im_rumble(&g_map, r) : 0;
+        SDL_Gamepad *rp = pad ? pad : player_pad((int)i);
+        if (rp && (l != g_rumble[i][0] || r != g_rumble[i][1])) {
+            SDL_RumbleGamepad(rp, l, r, l || r ? 1000 : 0);
             g_rumble[i][0] = l;
             g_rumble[i][1] = r;
         }
@@ -2084,6 +2158,13 @@ static void log_setup(bool console, bool again)
     } else {
         freopen(path, again ? "a" : "w", stderr);
     }
+#elif defined(XBASED_UWP)
+    (void)console;
+    FILE *f = fopen(path, again ? "a" : "w");
+    if (f) {
+        setvbuf(f, NULL, _IONBF, 0);
+        nc_log_set_file(f);
+    }
 #else
     (void)console;
     freopen(path, again ? "a" : "w", stderr);
@@ -2450,9 +2531,8 @@ int main(int argc, char *argv[])
      * app's activation, -ServerName:App.AppX...mca, no disc) */
     g_uwp_argc = n > 0 ? n : argc > 1 ? 1 : argc;
     g_uwp_argv = n > 0 ? next : argv;
-    if (g_uwp_argc > 1 && strcmp(g_uwp_argv[1], "none") && !strchr(g_uwp_argv[1], '=')) {
-        nc_vm_reserve_early();
-    }
+    /* (the dashboard's too: its game runs in this process, dash_uwp_go) */
+    nc_vm_reserve_early();
     return SDL_RunApp(g_uwp_argc, g_uwp_argv, uwp_app_main, NULL);
 }
 
@@ -2586,17 +2666,34 @@ int main(int argc, char *argv[])
             GetModuleFileNameA(NULL, exe, sizeof(exe));
             const int r = dash_run(dw, exe);
 #ifdef XBASED_UWP
-            /* the Xbox: xbased's Exit closes the app now, SDL left as it is
-             * (the window's end, SDL_Quit and the return after them left the
-             * process waiting behind a black screen) */
-            fflush(NULL);
-            uwp_note_clear();
-            uwp_exit();
-            TerminateProcess(GetCurrentProcess(), (UINT)r);
-#endif
+            const char *go_extra = NULL;
+            if (dash_uwp_go(&disc, &go_extra)) {
+                /* the game chosen there, in this process: the options again
+                 * as the dashboard left them, its window the game's */
+                nc_log("xbased-app", "---- the game, in the dashboard's process");
+                g_nargs = 0;
+                g_ncmdline = 0;
+                read_ini();
+                g_ncfg_args = g_nargs;
+                if (go_extra) {
+                    add_arg(go_extra);
+                    g_cmdline[g_ncmdline++] = strdup(go_extra);
+                }
+                g_dash_win = dw;
+            } else {
+                /* the Xbox: xbased's Exit closes the app now, SDL left as it
+                 * is (the window's end, SDL_Quit and the return after them
+                 * left the process waiting behind a black screen) */
+                fflush(NULL);
+                uwp_note_clear();
+                uwp_exit();
+                TerminateProcess(GetCurrentProcess(), (UINT)r);
+            }
+#else
             SDL_DestroyWindow(dw);
             SDL_Quit();
             return r;
+#endif
         }
     }
     static char nbd_marker[MAX_PATH + 32];
@@ -2798,8 +2895,15 @@ int main(int argc, char *argv[])
     const SDL_WindowFlags vk_flag = SDL_WINDOW_VULKAN; /* SDL_Vulkan_CreateSurface's (swapchain.c) */
 #endif
     const SDL_WindowFlags hidden = SDL_WINDOW_HIDDEN;   /* shown inside the frame, or on its own below */
+#ifdef XBASED_UWP
+    /* (after the dashboard: its window, the console's one) */
+    SDL_Window *win = g_dash_win ? g_dash_win
+                                 : SDL_CreateWindow(wtitle, 1280, 960,
+                                                    vk_flag | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | hidden);
+#else
     SDL_Window *win = SDL_CreateWindow(wtitle, 1280, 960,
                                        vk_flag | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | hidden);
+#endif
     if (!win) {
         fatal_box("xbased", SDL_GetError());
         return 1;
@@ -2825,6 +2929,9 @@ int main(int argc, char *argv[])
             }
             nc_frame_adopt(g_frame, win, wtitle, g_frame_hidden);
             dash_set_fullscreen_hook(frame_fullscreen);
+#if defined(_WIN32) && !defined(XBASED_UWP)
+            dash_set_front_hook(menu_front);
+#endif
             nc_log("xbased-app", "window: inside the session's frame");
         }
     }
@@ -2913,6 +3020,11 @@ int main(int argc, char *argv[])
     nc_devctl_init(g_data_dir, &g_core);   /* (dev builds: win_devctl.h) */
 #endif
     nc_core_fault_install(&g_core);
+#ifdef XBASED_UWP
+    if (g_dash_win) {
+        pads_resync();  /* the controllers the dashboard had: their events taken there */
+    }
+#endif
     pads_changed();
 
     pthread_attr_t attr;
@@ -2976,6 +3088,9 @@ int main(int argc, char *argv[])
                  * alone, a tap: on its release, nothing else pressed), the
                  * touchpad, Share, Back with a button; and the menu with
                  * Back and Start */
+                if (!g_front && g_map.bg_ignore) {
+                    break;      /* another program's (#592) */
+                }
                 SDL_Gamepad *gp = SDL_GetGamepadFromID(ev.gbutton.which);
                 const int b = im_face(ev.gbutton.button);   /* as its label says (pad.face) */
                 int code = IM_HKP_NONE;
@@ -3052,17 +3167,9 @@ int main(int argc, char *argv[])
                 nc_audio_set_paused(paused || minimized);
                 break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
-                focused = true;
-                nc_audio_set_volume(g_volume);
-                mods_released();
-                break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
-                focused = false;
-                mouse_hold(false);
+                focused = ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED;   /* (run_front, below) */
                 mods_released();
-                if (g_mute_bg) {
-                    nc_audio_set_volume(0);
-                }
                 break;
             case SDL_EVENT_MOUSE_MOTION:
                 if (g_mgrab && SDL_GetWindowRelativeMouseMode(win)) {
@@ -3073,7 +3180,7 @@ int main(int argc, char *argv[])
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (g_mgrab) {
                     g_mbuttons |= SDL_BUTTON_MASK(ev.button.button);
-                } else if (g_map.mouse_stick && focused && !paused) {
+                } else if (g_map.mouse_stick && g_front && !paused) {
                     g_mgrab_win = win;
                     mouse_hold(true);       /* the click that takes it isn't the game's */
                     break;
@@ -3105,6 +3212,24 @@ int main(int argc, char *argv[])
                 nc_log("xbased-app", "player %d's controller disconnected: the menu opens", p);
                 dash_ingame_notice(msg);
                 ingame_menu(win, &paused, minimized);
+            }
+        }
+        {
+            /* the window in front or behind another (run_front): the mouse
+             * let go, the sound off if asked, a Guide tap forgotten */
+            const bool front = run_front(focused);
+            if (front != g_front) {
+                g_front = front;
+                mods_released();
+                if (front) {
+                    nc_audio_set_volume(g_volume);
+                } else {
+                    mouse_hold(false);
+                    g_guide_alone = false;
+                    if (g_mute_bg) {
+                        nc_audio_set_volume(0);
+                    }
+                }
             }
         }
         update_pads(focused);

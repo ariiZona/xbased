@@ -340,6 +340,7 @@ uint32_t nc_pool_alloc(NcKernel *k, uint32_t size);
 void nc_pool_free(NcKernel *k, uint32_t va, uint32_t size);
 /* pool.c: the pool's pages with nothing in them back to RAM; bytes given. */
 uint32_t nc_pool_give_back(NcKernel *k);
+uint32_t nc_pool_spare_bytes(NcKernel *k);
 /* mm.c: physical memory held by contiguous allocations and by committed
  * virtual memory (bytes), and the number of contiguous blocks. */
 void nc_mm_usage(NcKernel *k, uint32_t *contig_bytes, uint32_t *virtual_bytes, unsigned *contig_blocks);
@@ -419,6 +420,7 @@ NcThread *nc_ps_kernel_thread(NcKernel *k, uint32_t stack_size, int priority);
 void nc_ps_old_stacks(NcKernel *k);
 /* RAM ran out: the pages over the stacks' tops given back (at least want bytes); what was freed */
 uint32_t nc_ps_over_give_back(NcKernel *k, uint32_t want);
+uint32_t nc_ps_over_bytes(NcKernel *k);
 
 /* Where a thread's frames begin: under its FX save area and TLS (its stack's
  * top in a state saved before the save area). */

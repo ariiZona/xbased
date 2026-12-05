@@ -291,6 +291,22 @@ void nc_ps_old_stacks(NcKernel *k)
  * 16 KiB over each of its ten threads' stacks, the stack of its last loader
  * thread (the .big archives' reader) found no page, and the loading screen
  * stayed up with every thread waiting for it (#505). */
+/* the bytes nc_ps_over_give_back could give back */
+uint32_t nc_ps_over_bytes(NcKernel *k)
+{
+    uint32_t n = 0;
+    for (unsigned i = 0; i < NC_MAX_THREADS; i++) {
+        const NcThread *t = &k->threads[i];
+        if (t->state == NC_T_FREE || t->stack_base >= NC_GPU_WINDOW) {
+            continue;
+        }
+        for (uint32_t p = t->stack_base; p < t->stack_base + STACK_OVER; p += NC_PAGE) {
+            n += nc_vm_phys(k->vm, p) != UINT32_MAX ? NC_PAGE : 0;
+        }
+    }
+    return n;
+}
+
 uint32_t nc_ps_over_give_back(NcKernel *k, uint32_t want)
 {
     uint32_t freed = 0;

@@ -27,6 +27,7 @@
  */
 #include "native/dev/dev.h"
 #include "hw/xbox/hle/host.h"
+#include "hw/xbox/hle/pb/kelvin.h"
 #include "hw/xbox/hle/pb/pbdraw.h"
 #include "hw/xbox/hle/pb/pbmode.h"
 #include "native/core/irq.h"
@@ -1043,6 +1044,7 @@ int nc_dev_nv2a_title_pace_mode(uint32_t title_id, const char *name)
 void nc_dev_nv2a_title_pace(uint32_t title_id, const char *name)
 {
     g_title_id = title_id;
+    hle_kelvin_title(title_id, name);
     g_own_pace = nc_dev_nv2a_title_pace_mode(title_id, name);
     if (g_own_pace) {
         nc_log("xbased-native", "nv2a: the frame rate stays %08x's own (%s): uncapped, its threads race",

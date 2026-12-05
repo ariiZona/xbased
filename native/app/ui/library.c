@@ -108,13 +108,15 @@ static void cover_path(const XdGame *g, char *out, size_t n)
 
 /* custom.txt: a line a game the user changed, its key, 1 if hidden (else
  * 0), its name ("" for the disc's), then 1 if a favorite, when it was last
- * played (a time_t) and how long it has been played in all (seconds; these
- * left out by older versions, which read the line's first fields only) */
+ * played (a time_t), how long it has been played in all (seconds) and its
+ * place in the user's own order (0 none; these left out by older versions,
+ * which read the line's first fields only) */
 typedef struct {
     char key[48];       /* user_key's */
     bool hidden, fav;
     char name[128];
     int64_t played, playtime;
+    int order;
 } Custom;
 
 static Custom *g_custom;
@@ -168,7 +170,7 @@ static CustomRead custom_read(void)
     char *s = text;
     for (char *line; r.n < MAX_GAMES && (line = next_line(&s));) {
         char *f = line, *key = tok(&f, "\t"), *hid = tok(&f, "\t"), *name = tok(&f, "\t");
-        char *fav = tok(&f, "\t"), *played = tok(&f, "\t"), *playtime = tok(&f, "\t");
+        char *fav = tok(&f, "\t"), *played = tok(&f, "\t"), *playtime = tok(&f, "\t"), *order = tok(&f, "\t");
         if (!key || !*key || !hid) {
             continue;
         }
@@ -197,7 +199,7 @@ static void custom_load(void)
     while (g_ncustom < MAX_GAMES && fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *s = line, *key = tok(&s, "\t"), *hid = tok(&s, "\t"), *name = tok(&s, "\t");
-        char *fav = tok(&s, "\t"), *played = tok(&s, "\t"), *playtime = tok(&s, "\t");
+        char *fav = tok(&s, "\t"), *played = tok(&s, "\t"), *playtime = tok(&s, "\t"), *order = tok(&s, "\t");
         if (!key || !*key || !hid) {
             continue;
         }
@@ -209,6 +211,7 @@ static void custom_load(void)
         c->fav = fav && *fav == '1';
         c->played = played ? strtoll(played, NULL, 10) : 0;
         c->playtime = playtime ? strtoll(playtime, NULL, 10) : 0;
+        c->order = order ? atoi(order) : 0;
     }
 #ifdef XBASED_UWP
     SDL_free(text);
@@ -364,11 +367,13 @@ static void custom_save(void)
             *hash = 0;
         }
         /* a game's own line kept while an id line it overrides is there */
-        if (c->hidden || c->name[0] || c->fav || c->played || c->playtime || (hash && custom_of(base, false))) {
+        if (c->hidden || c->name[0] || c->fav || c->played || c->playtime || c->order ||
+            (hash && custom_of(base, false))) {
 #ifdef XBASED_UWP
             char line[400];
-            const int l = snprintf(line, sizeof(line), "%s\t%d\t%s\t%d\t%lld\t%lld\n", c->key, c->hidden ? 1 : 0,
-                                   c->name, c->fav ? 1 : 0, (long long)c->played, (long long)c->playtime);
+            const int l = snprintf(line, sizeof(line), "%s\t%d\t%s\t%d\t%lld\t%lld\t%d\n", c->key,
+                                   c->hidden ? 1 : 0, c->name, c->fav ? 1 : 0, (long long)c->played,
+                                   (long long)c->playtime, c->order);
             if (l <= 0 || (size_t)l >= sizeof(line)) {
                 continue;
             }
@@ -393,8 +398,8 @@ static void custom_save(void)
     custom_write(t, n);
     free(t);
 #else
-            fprintf(f, "%s\t%d\t%s\t%d\t%lld\t%lld\n", c->key, c->hidden ? 1 : 0, c->name, c->fav ? 1 : 0,
-                    (long long)c->played, (long long)c->playtime);
+            fprintf(f, "%s\t%d\t%s\t%d\t%lld\t%lld\t%d\n", c->key, c->hidden ? 1 : 0, c->name, c->fav ? 1 : 0,
+                    (long long)c->played, (long long)c->playtime, c->order);
         }
     }
     /* whole, then in the old one's place: a crash halfway keeps the old */
@@ -474,6 +479,7 @@ static Custom *custom_get(const LibGame *g, bool want)
         c->fav = from.fav;
         c->played = from.played;
         c->playtime = from.playtime;
+        c->order = from.order;
         snprintf(c->name, sizeof(c->name), "%s", from.name);
     }
     return c;
@@ -487,6 +493,7 @@ static void custom_apply(LibGame *g)
     g->fav = c && c->fav;
     g->played = c ? c->played : 0;
     g->playtime = c ? c->playtime : 0;
+    g->order = c ? c->order : 0;
     if (c && c->name[0]) {
         if (!g->orig[0]) {
             snprintf(g->orig, sizeof(g->orig), "%s", g->g.title);
@@ -1433,6 +1440,67 @@ void lib_set_favorite(LibGame *g, bool fav)
         custom_save();
         custom_sync(g);
     }
+    SDL_UnlockMutex(L.mu);
+}
+
+typedef struct {
+    LibGame *g;
+    int at;     /* its place in L.games (by title) */
+} OrderItem;
+
+static int cmp_order(const void *a, const void *b)
+{
+    const OrderItem *x = a, *y = b;
+    const unsigned ox = (unsigned)x->g->order - 1, oy = (unsigned)y->g->order - 1;   /* (0: after all) */
+    if (ox != oy) {
+        return ox < oy ? -1 : 1;
+    }
+    return x->at - y->at;
+}
+
+void lib_order_move(LibGame *g, LibGame *before)
+{
+    if (!L.mu || !g) {
+        return;
+    }
+    SDL_LockMutex(L.mu);
+    OrderItem *v = malloc(((size_t)L.n + 1) * sizeof(*v));
+    if (!v) {
+        SDL_UnlockMutex(L.mu);
+        return;
+    }
+    /* every game once (hidden ones too, in their places), g taken out */
+    int n = 0;
+    for (int i = 0; i < L.n; i++) {
+        LibGame *e = L.games[i];
+        if (!e->gone && !e->dup && e != g) {
+            v[n++] = (OrderItem){e, i};
+        }
+    }
+    qsort(v, (size_t)n, sizeof(*v), cmp_order);
+    int at = n;
+    for (int i = 0; before && i < n; i++) {
+        if (v[i].g == before) {
+            at = i;
+            break;
+        }
+    }
+    memmove(v + at + 1, v + at, (size_t)(n - at) * sizeof(*v));
+    v[at] = (OrderItem){g, 0};
+    n++;
+    for (int i = 0; i < n; i++) {
+        Custom *c = custom_get(v[i].g, true);
+        if (c) {
+            c->order = i + 1;
+        }
+    }
+    free(v);
+    /* each entry its game's place (a second copy of it the same) */
+    for (int i = 0; i < L.n; i++) {
+        const Custom *c = custom_get(L.games[i], false);
+        L.games[i]->order = c ? c->order : 0;
+    }
+    custom_save();
     SDL_UnlockMutex(L.mu);
 }
 

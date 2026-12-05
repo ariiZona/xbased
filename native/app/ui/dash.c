@@ -61,6 +61,13 @@ void dash_set_pump_hook(void (*pump)(void))
 {
     g_pump_hook = pump;
 }
+
+static bool (*g_front_hook)(void);
+
+void dash_set_front_hook(bool (*front)(void))
+{
+    g_front_hook = front;
+}
 static UiTex *g_layer, *g_prev;   /* this screen's foreground, the last one's */
 static float g_trans = 1;               /* the transition's progress, 0-1 */
 static int g_trans_dir = 1;
@@ -553,16 +560,35 @@ static bool menu_pad_shortcut(const SDL_GamepadButtonEvent *b, int button)
     return code != IM_HKP_NONE && code == g_ig_map.hk_pad[IM_HK_MENU];
 }
 
+#ifdef XBASED_UWP
+static bool g_pad_first;  /* (poll_input; each UI's start sets it) */
+#endif
+
+/* the controllers another program's while this window is behind it, when
+ * asked (pad.bgignore, #592; the Xbox has no such setting) */
+static bool pads_away(void)
+{
+#ifdef XBASED_UWP
+    (void)g_front_hook;
+    return false;
+#else
+    if (!g_win || !cfg_bool(&D.global, "pad.bgignore", false)) {
+        return false;
+    }
+    return g_front_hook ? !g_front_hook() : !(SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
+#endif
+}
+
 static void poll_input(void)
 {
     static float ax[2];
     In *in = &D.in;
 #ifdef XBASED_UWP
     /* the Xbox: its controller's buttons in the hints until a keyboard is
-     * used (no press yet showed Enter and Esc on a console) */
-    static bool s_pad_first = true;
-    if (s_pad_first) {
-        s_pad_first = false;
+     * used (no press yet showed Enter and Esc on a console), in each of
+     * the dashboard and the in-game menu (one process for both) */
+    if (g_pad_first) {
+        g_pad_first = false;
         in->pad = true;
     }
 #endif
@@ -585,6 +611,10 @@ static void poll_input(void)
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             /* Alt+Tab's Alt let go elsewhere: not taken as still held (#276) */
             SDL_SetModState(SDL_GetModState() & ~(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI));
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && pads_away()) {
+                g_rep_dir = 0;      /* a direction held as it went: its release isn't seen now (#592) */
+                ax[0] = ax[1] = 0;
+            }
             break;
         case SDL_EVENT_KEY_DOWN: {
 #ifdef XBASED_UWP
@@ -619,6 +649,9 @@ static void poll_input(void)
             if (D.typing && ((k >= SDLK_A && k <= SDLK_Z) || (k >= SDLK_0 && k <= SDLK_9) || k == SDLK_SPACE ||
                              k == SDLK_BACKSPACE || k == SDLK_DELETE || k == SDLK_TAB)) {
                 break;  /* a letter for the text field (in->key, in->text) */
+            }
+            if (D.typing && D.edit_key && (k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_HOME || k == SDLK_END)) {
+                break;  /* a field typed into in place: its caret's (dash_edit_keys) */
             }
             if (k == SDLK_F3 || (k == SDLK_F && (e.key.mod & SDL_KMOD_CTRL))) {
                 in->find = true;
@@ -724,6 +757,9 @@ static void poll_input(void)
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: {
             const bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+            if (down && pads_away()) {
+                break;
+            }
             const int button = im_face(e.gbutton.button);   /* as its label says (pad.face) */
             g_last_pad = e.gbutton.which;
             in->pad = true;
@@ -753,6 +789,11 @@ static void poll_input(void)
             break;
         }
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            if (pads_away()) {
+                g_rep_dir = 0;      /* (a stick let go meanwhile) */
+                ax[0] = ax[1] = 0;
+                break;
+            }
             const float v = e.gaxis.value / 32767.0f;
             if (fabsf(v) > 0.5f) {
                 in->pad_axis = (e.gaxis.axis + 1) * (v < 0 ? -1 : 1);
@@ -1204,8 +1245,8 @@ static bool row_common(List *l, int *delta, float *ry, bool *is_sel)
     *ry = l->y + (i - *l->scroll) * l->row_h;
     /* the mouse: hover selects, a click chooses */
     const bool over = D.in.mx >= l->x && D.in.mx < l->x + l->w && D.in.my >= *ry && D.in.my < *ry + l->row_h;
-    if (over && D.in.moved && l->focused) {
-        *l->sel = i;
+    if (over && D.in.moved && l->focused && !(D.typing && D.edit_key)) {
+        *l->sel = i;    /* (not while a field is typed into: the pointer passing ended it) */
     }
     *is_sel = *l->sel == i;
     if (*is_sel) {
@@ -1590,7 +1631,7 @@ static const struct {
     {S_QUIT_MODE, S_H_QUIT_MODE, HELP_NOW},
     {S_DEADZONE, S_H_DEADZONE, HELP_ON_RESUME}, {S_INVERT_RSTICK, S_H_INVERT, HELP_ON_RESUME},
     {S_INVERT_LSTICK, S_H_INVERT, HELP_ON_RESUME}, {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
-    {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME},
+    {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME}, {S_PAD_BG, S_H_PAD_BG, HELP_ON_RESUME},
     {S_FACE_LAYOUT, S_H_FACE, HELP_ON_RESUME}, {S_MOUSE_STICK, S_H_MOUSE, HELP_ON_RESUME},
     {S_MOUSE_SENS, S_H_MOUSE_SENS, HELP_ON_RESUME}, {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME},
     {S_COMMUNICATOR, S_H_COMMUNICATOR, HELP_NEXT_START}, {S_MEMORY_UNIT, S_H_MEMORY_UNIT, HELP_NEXT_START},
@@ -1838,6 +1879,35 @@ void opt_videoflag(List *l, enum UiStr label, unsigned bit)
     const unsigned def = 0x80000;   /* 480p (the app's default) */
     const unsigned flags = v ? (unsigned)strtoul(v, NULL, 16) : gv ? (unsigned)strtoul(gv, NULL, 16) : def;
     char text[256];
+    if (D.editing_game && bit == 0x10000) {
+        /* a game's widescreen alone (#593): "widescreen" over the global
+         * flags (win_main.c), back to the global setting as its third
+         * choice; a whole "video" an older version wrote counts as set */
+        const char *w = cfg_get(c, "widescreen");
+        const unsigned gflags = gv ? (unsigned)strtoul(gv, NULL, 16) : def;
+        int st = w ? (strcmp(w, "0") ? 1 : 2) : v ? (flags & bit ? 1 : 2) : 0;
+        if (!st) {
+            snprintf(text, sizeof(text), "%s (%s)", T(S_DEFAULT_GLOBAL), gflags & bit ? T(S_ON) : T(S_OFF));
+        } else {
+            snprintf(text, sizeof(text), "%s", st == 1 ? T(S_ON) : T(S_OFF));
+        }
+        int delta = 0;
+        const bool chosen = list_row(l, T(label), text, &delta);
+        opt_help(l, label);
+        if (chosen) {
+            delta = 1;
+        }
+        if (delta) {
+            st = (st + (delta > 0 ? 1 : 2)) % 3;
+            cfg_unset(c, "video");
+            if (st) {
+                cfg_set(c, "widescreen", st == 1 ? "1" : "0");
+            } else {
+                cfg_unset(c, "widescreen");
+            }
+        }
+        return;
+    }
     if (D.editing_game && !v) {
         snprintf(text, sizeof(text), "%s (%s)", T(S_DEFAULT_GLOBAL), flags & bit ? T(S_ON) : T(S_OFF));
     } else {
@@ -1897,6 +1967,17 @@ static struct {
     uint64_t t_start;       /* when its process started (SDL_GetTicks), 0: none */
 } g_go;
 
+#ifdef XBASED_UWP
+static bool g_uwp_go;   /* go_spawn: the game in this process (dash_uwp_go) */
+
+bool dash_uwp_go(const char **path, const char **extra)
+{
+    *path = g_go.path;
+    *extra = g_go.has_extra ? g_go.extra : NULL;
+    return g_uwp_go;
+}
+#endif
+
 #ifdef _WIN32
 static HANDLE g_follow;     /* the game's process on Windows (follow below) */
 
@@ -1953,6 +2034,7 @@ static uint64_t session_paused_ms(void)
 
 static void go_spawn(void)
 {
+    dash_mu_sync();     /* what xemu wrote to the unit's image, in before the game */
     {
         char p[1200];
         paused_file(p, sizeof(p));
@@ -1984,6 +2066,16 @@ static void go_spawn(void)
         SetEnvironmentVariableA("XBASED_SESSION_GAME", g_go.game[0] ? g_go.game : NULL);
         SetEnvironmentVariableA("XBASED_SESSION_T0", g_go.game[0] ? t0 : NULL);
         dash_save_wait();       /* the settings written before the app starts again */
+        if (!g_go.has_extra || !strncmp(g_go.extra, "loadstate=", 10)) {
+            /* the game in this process: the dashboard closes and win_main.c
+             * goes on into the game, the screen black between them, as on
+             * the PC (the app started again showed the console's splash
+             * screen, the app's logo, between them); the Xbox's own
+             * dashboard still through a restart */
+            g_uwp_go = true;
+            D.quit = true;
+            return;
+        }
         const char *av[2] = {g_go.path, g_go.has_extra ? g_go.extra : NULL};
         uwp_restart(g_go.has_extra ? 2 : 1, av);
         uwp_note_clear();       /* refused: no game at the next start */
@@ -2275,6 +2367,7 @@ static void wait_child(void)
     } else {
         return;
     }
+    dash_mu_sync();     /* what the game saved on the unit, out to its image */
     if (g_go.t_start && g_go.game[0]) {
         /* the session's over (its restarts and loaded states the same one):
          * the game's time played grows by it (#188), its time paused left
@@ -2652,6 +2745,43 @@ static void open_game(LibGame *g)
 
 #define MAX_SHOWN 16384
 
+/* The user's own order changed on the Games screen (#575): a game picked up
+ * (A, a click), carried (the d-pad, the mouse) and put down (A, a click, or
+ * the mouse's button let go where it was dragged to), B putting it back */
+static struct {
+    bool on;
+    LibGame *held;
+    int pos, from;      /* where it is now, where it was picked up */
+    bool drag;          /* picked by the mouse's press: let go after a move puts it down */
+} R;
+
+void dash_games_reorder(void)
+{
+    R.on = true;
+    R.held = NULL;
+}
+
+/* v's game at from moved to to (those between moving up one) */
+static void vis_move(LibGame **v, int from, int to)
+{
+    LibGame *g = v[from];
+    if (from < to) {
+        memmove(v + from, v + from + 1, (size_t)(to - from) * sizeof(*v));
+    } else if (from > to) {
+        memmove(v + to + 1, v + to, (size_t)(from - to) * sizeof(*v));
+    }
+    v[to] = g;
+}
+
+/* the game held put down where it is shown (before the game after it) */
+static void put_down(LibGame **v, int n)
+{
+    lib_order_move(R.held, R.pos + 1 < n ? v[R.pos + 1] : NULL);
+    R.held = NULL;
+    R.drag = false;
+    snd_play(SND_TAB);
+}
+
 static void scr_games(void)
 {
     const float W = ui_w(), H = ui_h();
@@ -2678,8 +2808,13 @@ static void scr_games(void)
         const size_t sl = strlen(sub);
         snprintf(sub + sl, sizeof(sub) - sl, "    %s", hid);
     }
-    draw_header(T(S_GAMES), sub);
-    if (D.in.y || D.in.find) {
+    const bool custom = dash_find_custom();
+    if (!custom || filtered) {
+        R.on = false;
+        R.held = NULL;
+    }
+    draw_header(T(S_GAMES), R.on ? T(S_ORDER_HOWTO) : sub);
+    if ((D.in.y || D.in.find) && !R.on) {
         dash_find_open(true);   /* the search, the keyboard up */
         return;
     }
@@ -2715,8 +2850,18 @@ static void scr_games(void)
         draw_hints(NULL, T(S_CLEAR_FILTERS), NULL, T(S_FIND));
         return;
     }
-    /* the games, then (no search on) a card that adds more (the file browser) */
-    const int nc = n + (filtered ? 0 : 1);
+    /* the games, then (no search on, the order not being changed) a card that
+     * adds more (the file browser) */
+    const int nc = n + (filtered || R.on ? 0 : 1);
+    int hi = -1;    /* the game held: where the order has it */
+    for (int i = 0; R.held && i < n; i++) {
+        if (vis[i] == R.held) {
+            hi = i;
+        }
+    }
+    if (hi < 0) {
+        R.held = NULL;
+    }
     const int view = dash_find_view();
     const float top = 140, bottom = H - 150, gw = W - 120;
     float cw, ch, gx, gy;   /* a cell, the gaps between */
@@ -2766,7 +2911,9 @@ static void scr_games(void)
     static LibGame *s_selg;
     static bool s_on_add;
     int *sel = &D.sel[SCR_GAMES], *scroll = &D.scroll[SCR_GAMES];
-    if (s_on_add && !filtered) {
+    if (R.held) {
+        *sel = R.pos;   /* the game held, where it was carried */
+    } else if (s_on_add && !filtered && !R.on) {
         *sel = n;
     } else if (s_selg) {
         for (int i = 0; i < n; i++) {
@@ -2795,11 +2942,22 @@ static void scr_games(void)
     if (D.in.rb) {
         *sel = *sel + cols * vrows < nc ? *sel + cols * vrows : nc - 1;
     }
+    if (R.held) {
+        /* shown where it is carried to, the rest making room */
+        R.pos = *sel < n ? *sel : n - 1;
+        *sel = R.pos;
+        vis_move(vis, hi, R.pos);
+    }
     /* the triggers: the next (or this, then the last) group's first game,
-     * by the order (a letter, a publisher, a year; the favorites) */
+     * by the order (a letter, a publisher, a year; the favorites); in the
+     * user's own order the order changed or left */
     static double s_jump_at;
     static char s_jump[80];
-    if ((D.in.lt || D.in.rt) && n) {
+    if (custom && (D.in.lt || D.in.rt) && !filtered) {
+        R.on = !R.on;
+        R.held = NULL;
+        snd_play(SND_TAB);
+    } else if ((D.in.lt || D.in.rt) && n && !custom) {
         int i = *sel < n ? *sel : n - 1;
         const int gcur = dash_find_group(vis[i]);
         if (D.in.rt) {
@@ -2844,6 +3002,8 @@ static void scr_games(void)
     *scroll = *scroll < 0 ? 0 : *scroll;
     /* the rows on screen (and the selected card's glow), not the next one's top */
     ui_clip(0, top - 20, W, vrows * (ch + gy) - gy + 20 + (view == 2 ? 6 : 16));
+    float hx = 0, hy = 0, hk = 1;     /* the game held: drawn last, over the rest */
+    bool hdraw = false, drop = false;
     for (int r = 0; r <= vrows; r++) {
         for (int c = 0; c < cols; c++) {
             const int i = (*scroll + r) * cols + c;
@@ -2851,7 +3011,8 @@ static void scr_games(void)
                 break;
             }
             const bool s = i == *sel;
-            const float k = s && view < 2 ? (view ? 1.08f : 1.06f) : 1.0f;
+            const bool held = R.held && i == R.pos;
+            const float k = held ? (view < 2 ? 1.16f : 1.06f) : s && view < 2 ? (view ? 1.08f : 1.06f) : 1.0f;
             const float x = x0 + c * (cw + gx) - cw * (k - 1) / 2, y = top + r * (ch + gy) - ch * (k - 1) / 2;
             const bool over = D.in.mx >= x && D.in.mx < x + cw && D.in.my >= y && D.in.my < y + ch &&
                               D.in.my < bottom + 20;
@@ -2867,6 +3028,28 @@ static void scr_games(void)
                 continue;
             }
             LibGame *g = vis[i];
+            if (R.on) {
+                if (over && D.in.click) {
+                    /* picked up (dragged, or carried to the next click), or put down here */
+                    if (!R.held) {
+                        R.held = g;
+                        R.pos = R.from = i;
+                        R.drag = true;
+                        snd_play(SND_TAB);
+                    } else {
+                        *sel = i;
+                        drop = true;
+                    }
+                    D.in.click = false;
+                }
+                if (held) {
+                    hx = x;
+                    hy = y;
+                    hk = k;
+                    hdraw = true;
+                    continue;
+                }
+            }
             if (view == 2) {
                 draw_tile(g, x, y, cw, ch, s, a);
                 if (is_last_played(g)) {
@@ -2886,7 +3069,31 @@ static void scr_games(void)
             }
         }
     }
+    if (hdraw) {
+        /* lifted: bigger, a shadow under it */
+        ui_round(hx + 8, hy + 10, cw * hk, ch * hk, 10, ui_alpha(UI_BLACK, 0.45f));
+        if (view == 2) {
+            draw_tile(R.held, hx, hy, cw * hk, ch * hk, true, 1);
+        } else {
+            draw_card(R.held, hx, hy, cw * hk, ch * hk, true, 1);
+        }
+    }
     ui_unclip();
+    if (R.held) {
+        /* carried by the mouse (or clicked) to another place: shown there now */
+        const int to = *sel < n ? *sel : n - 1;
+        vis_move(vis, R.pos, to);
+        R.pos = to;
+        *sel = to;
+        if (R.drag && !(SDL_GetGlobalMouseState(NULL, NULL) & SDL_BUTTON_LMASK)) {
+            /* the button let go: dragged elsewhere, put down; else a click,
+             * the next one puts it down */
+            if (*sel != R.from) {
+                drop = true;
+            }
+            R.drag = false;
+        }
+    }
     s_prev = *sel;
     s_prev_cols = cols;
     s_prev_view = view;
@@ -2936,27 +3143,50 @@ static void scr_games(void)
         if (played[0]) {
             ui_text_fit(W - 60, H - 94, played, 18, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT, 560);
         }
-        if (D.in.ok) {
-            open_game(g);
+        if (R.on) {
+            if (D.in.ok && !R.held) {
+                R.held = g;
+                R.pos = R.from = *sel;
+                R.drag = false;
+                snd_play(SND_TAB);
+            } else if (D.in.ok) {
+                drop = true;
+            }
+        } else {
+            if (D.in.ok) {
+                open_game(g);
+            }
+            if (D.in.x) {
+                launch_game(g, NULL);   /* straight in */
+            }
         }
-        if (D.in.x) {
-            launch_game(g, NULL);   /* straight in */
-        }
+    }
+    if (drop && R.held) {
+        put_down(vis, n);
     }
     const char *fs = lib_fetch_status();
     if (fs) {
         ui_text(W - 60, lib_scanning() ? 116 : 84, fs, 18, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT);
     }
     if (D.in.back) {
-        if (filtered) {
+        if (R.held) {
+            R.held = NULL;      /* put back where it was */
+            R.drag = false;
+        } else if (R.on) {
+            R.on = false;
+        } else if (filtered) {
             dash_find_clear();  /* the search off first, then out */
         } else {
             dash_pop();
         }
     }
-    float hx = draw_hints(T(S_SELECT), T(filtered ? S_CLEAR_FILTERS : S_BACK), T(S_PLAY), T(S_FIND));
-    hx = draw_hint_at(hx, 4, T(S_JUMP));
-    draw_hint_at(hx, 5, T(S_VIEW));
+    if (R.on) {
+        draw_hints(T(R.held ? S_PUT_HERE : S_PICK_UP), T(R.held ? S_CANCEL : S_KB_DONE), NULL, NULL);
+        return;
+    }
+    float px = draw_hints(T(S_SELECT), T(filtered ? S_CLEAR_FILTERS : S_BACK), T(S_PLAY), T(S_FIND));
+    px = draw_hint_at(px, 4, T(custom && !filtered ? S_CHANGE_ORDER : S_JUMP));
+    draw_hint_at(px, 5, T(S_VIEW));
 }
 
 /* ------------------------------------------------------------ a game */
@@ -2974,47 +3204,234 @@ static void SDLCALL cover_file_cb(void *ud, const char *const *files, int filter
     }
 }
 
+/* ------------------------------------------------------------ text fields */
+
+void dash_edit_begin(const char *key, const char *text)
+{
+    D.edit_key = key;
+    snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", text);
+    D.edit_cur = strlen(D.edit_tmp);
+    D.edit_sx = 0;
+    D.edit_t = ui_time();
+    D.typing = true;    /* a keyboard's letters type (not the keys' moves) */
+    SDL_StartTextInput(SDL_GetKeyboardFocus());
+}
+
+void dash_edit_end(void)
+{
+    D.edit_key = NULL;
+    D.typing = false;
+    SDL_StopTextInput(SDL_GetKeyboardFocus());
+}
+
+/* the UTF-8 characters' starts before and after byte i */
+static size_t u8_prev(const char *s, size_t i)
+{
+    while (i > 0 && ((unsigned char)s[--i] & 0xC0) == 0x80) {
+    }
+    return i;
+}
+
+static size_t u8_next(const char *s, size_t i)
+{
+    if (s[i]) {
+        while (((unsigned char)s[++i] & 0xC0) == 0x80) {
+        }
+    }
+    return i;
+}
+
+/* the caret inside the text; touched: shown steady a moment (a key's) */
+static void edit_cur_fix(bool touched)
+{
+    const size_t n = strlen(D.edit_tmp);
+    if (D.edit_cur > n) {
+        D.edit_cur = n;
+    }
+    if (touched) {
+        D.edit_t = ui_time();
+    }
+}
+
+void dash_edit_type(const char *s)
+{
+    edit_cur_fix(true);
+    const size_t n = strlen(D.edit_tmp), k = strlen(s);
+    if (n + k >= sizeof(D.edit_tmp)) {
+        return;
+    }
+    memmove(D.edit_tmp + D.edit_cur + k, D.edit_tmp + D.edit_cur, n - D.edit_cur + 1);
+    memcpy(D.edit_tmp + D.edit_cur, s, k);
+    D.edit_cur += k;
+}
+
+void dash_edit_rub_out(void)
+{
+    edit_cur_fix(true);
+    const size_t n = strlen(D.edit_tmp), p = u8_prev(D.edit_tmp, D.edit_cur);
+    memmove(D.edit_tmp + p, D.edit_tmp + D.edit_cur, n - D.edit_cur + 1);
+    D.edit_cur = p;
+}
+
+void dash_edit_left(void)
+{
+    edit_cur_fix(true);
+    D.edit_cur = u8_prev(D.edit_tmp, D.edit_cur);
+}
+
+void dash_edit_right(void)
+{
+    edit_cur_fix(true);
+    D.edit_cur = u8_next(D.edit_tmp, D.edit_cur);
+}
+
+void dash_edit_keys(void)
+{
+    char *b = D.edit_tmp;
+    if (D.in.text) {
+        dash_edit_type(D.in.text);
+    }
+    const bool word = (D.in.mod & SDL_KMOD_CTRL) != 0;
+    edit_cur_fix(D.in.key != 0);
+    const size_t n = strlen(b);
+    switch (D.in.key) {
+    case SDLK_BACKSPACE:
+        dash_edit_rub_out();
+        D.in.back = false;
+        break;
+    case SDLK_DELETE:
+        if (D.edit_cur < n) {
+            const size_t q = u8_next(b, D.edit_cur);
+            memmove(b + D.edit_cur, b + q, n - q + 1);
+        }
+        D.in.x = false;
+        break;
+    case SDLK_LEFT:
+        do {
+            D.edit_cur = u8_prev(b, D.edit_cur);    /* Ctrl: to the word's start */
+        } while (word && D.edit_cur > 0 && (b[D.edit_cur - 1] != ' ' || b[D.edit_cur] == ' '));
+        D.in.left = false;
+        break;
+    case SDLK_RIGHT:
+        do {
+            D.edit_cur = u8_next(b, D.edit_cur);    /* Ctrl: to the next word's start */
+        } while (word && D.edit_cur < n && (b[D.edit_cur] == ' ' || b[D.edit_cur - 1] != ' '));
+        D.in.right = false;
+        break;
+    case SDLK_HOME:
+        D.edit_cur = 0;
+        break;
+    case SDLK_END:
+        D.edit_cur = n;
+        break;
+    default:
+        break;
+    }
+}
+
+/* the width of D.edit_tmp's first n bytes */
+static float edit_width(size_t n, float size)
+{
+    char t[sizeof(D.edit_tmp)];
+    memcpy(t, D.edit_tmp, n);
+    t[n] = 0;
+    return ui_text_width(t, size, UI_FONT_REGULAR);
+}
+
+void dash_edit_draw(float x, float w, float ty, float size, bool right)
+{
+    edit_cur_fix(false);
+    const float total = edit_width(strlen(D.edit_tmp), size), cx = edit_width(D.edit_cur, size);
+    float sx = D.edit_sx;
+    if (total <= w - 3) {
+        sx = right ? w - 3 - total : 0;
+    } else {
+        /* longer than the field: its end in sight unless the caret is before it */
+        if (sx + total < w - 3) {
+            sx = w - 3 - total;
+        }
+        if (sx > 0) {
+            sx = 0;
+        }
+        if (cx + sx < 0) {
+            sx = -cx;
+        }
+        if (cx + sx > w - 3) {
+            sx = w - 3 - cx;
+        }
+    }
+    D.edit_sx = sx;
+    ui_clip(x - 2, ty - 6, w + 4, size + 16);
+    ui_text(x + sx, ty, D.edit_tmp, size, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_LEFT);
+    if (((int)((ui_time() - D.edit_t) * 2) & 1) == 0) {
+        ui_rect(x + sx + cx, ty, 2, size + 4, UI_GREEN_HI);
+    }
+    ui_unclip();
+    ui_rect(x, ty + size + 8, w, 1.5f, ui_alpha(UI_GREEN, 0.5f));   /* the field's line */
+}
+
+/* the caret's byte for a click at mx, the text starting at x0 */
+static size_t edit_hit(float mx, float x0, float size)
+{
+    size_t best = 0;
+    float bd = 1e9f;
+    for (size_t i = 0;; i = u8_next(D.edit_tmp, i)) {
+        const float d = fabsf(x0 + edit_width(i, size) - mx);
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+        if (!D.edit_tmp[i]) {
+            break;
+        }
+    }
+    return best;
+}
+
+bool dash_edit_row(List *l, const char *label)
+{
+    const int i = l->count;
+    const bool shown = i >= *l->scroll && i < *l->scroll + l->visible;
+    const float ry = l->y + (i - *l->scroll) * l->row_h, ty = ry + (l->row_h - 26) / 2 - 2;
+    const float lw = ui_text_width(label, 26, UI_FONT_BOLD);
+    float fx = l->x + 12 + lw + 40;
+    if (fx < l->x + l->w * 0.3f) {
+        fx = l->x + l->w * 0.3f;
+    }
+    const float fw = l->x + l->w - 12 - fx;
+    /* a click on the text places the caret (not the row's choice: Enter keeps it) */
+    if (shown && D.in.click && D.in.my >= ry && D.in.my < ry + l->row_h && D.in.mx >= fx - 8 &&
+        D.in.mx < fx + fw + 8) {
+        D.edit_cur = edit_hit(D.in.mx, fx + D.edit_sx, 26);
+        D.edit_t = ui_time();
+        D.in.click = false;
+    }
+    const bool r = list_row(l, label, NULL, NULL);
+    if (shown) {
+        dash_edit_draw(fx, fw, ty, 26, true);
+    }
+    return r;
+}
+
 /* The game's name, edited in place: Enter (A) to type and again to keep,
  * Esc to leave it; kept empty, the disc's own again. */
 static void rename_row(List *l, LibGame *g)
 {
     static const char k_rename[] = "rename";
-    const bool editing = D.edit_key == k_rename;
-    char shown[300];
-    snprintf(shown, sizeof(shown), "%s%s", editing ? D.edit_tmp : g->g.title,
-             editing && (int)(ui_time() * 2) % 2 ? "_" : "");
-    if (list_row(l, T(S_RENAME), shown, NULL)) {
-        if (editing) {
-            lib_set_name(g, D.edit_tmp);
-            D.edit_key = NULL;
-            D.typing = false;
-            SDL_StopTextInput(SDL_GetKeyboardFocus());
-        } else {
-            D.edit_key = k_rename;
-            D.typing = true;
-            snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", g->g.title);
-            SDL_StartTextInput(SDL_GetKeyboardFocus());
+    if (D.edit_key != k_rename) {
+        if (list_row(l, T(S_RENAME), g->g.title, NULL)) {
+            dash_edit_begin(k_rename, g->g.title);
         }
+        return;
     }
-    if (editing) {
-        if (D.in.text && strlen(D.edit_tmp) + strlen(D.in.text) < sizeof(D.edit_tmp)) {
-            strcat(D.edit_tmp, D.in.text);
-        }
-        if (D.in.key == SDLK_BACKSPACE && D.edit_tmp[0]) {
-            size_t n = strlen(D.edit_tmp);
-            do {
-                n--;                        /* a whole UTF-8 character */
-            } while (n > 0 && ((unsigned char)D.edit_tmp[n] & 0xC0) == 0x80);
-            D.edit_tmp[n] = 0;
-            D.in.back = false;
-        }
-        if (D.in.key == SDLK_ESCAPE || D.in.back || !list_selected(l)) {
-            /* left as it was (B, Esc, another row) */
-            D.edit_key = NULL;
-            D.typing = false;
-            SDL_StopTextInput(SDL_GetKeyboardFocus());
-            D.in.back = false;
-        }
+    dash_edit_keys();
+    if (dash_edit_row(l, T(S_RENAME))) {
+        lib_set_name(g, D.edit_tmp);
+        dash_edit_end();
+    } else if (D.in.key == SDLK_ESCAPE || D.in.back || !list_selected(l)) {
+        /* left as it was (B, Esc, another row) */
+        dash_edit_end();
+        D.in.back = false;
     }
 }
 
@@ -3072,6 +3489,10 @@ static void scr_game(void)
     if (list_row(&l, T(S_LOAD_STATE), NULL, NULL)) {
         D.sel[SCR_STATES] = 0;
         dash_push(SCR_STATES);
+    }
+    if (list_row(&l, T(S_SAVED_GAMES), NULL, NULL)) {  /* its saves: the list, where they are, in and out (#563) */
+        D.sel[SCR_GAME_SAVES] = 0;
+        dash_push(SCR_GAME_SAVES);
     }
     if (list_row(&l, T(S_GAME_SETTINGS), NULL, NULL)) {
         D.editing_game = true;
@@ -3151,11 +3572,9 @@ static void scr_game(void)
             osk.mx = osk.my = -1;
             osk.pad = D.in.pad;
         }
-        if (dash_text_panel(&osk, T(S_RENAME), D.edit_tmp, sizeof(D.edit_tmp))) {
+        if (dash_text_panel(&osk, T(S_RENAME))) {
             lib_set_name(g, D.edit_tmp);
-            D.edit_key = NULL;
-            D.typing = false;
-            SDL_StopTextInput(SDL_GetKeyboardFocus());
+            dash_edit_end();
         }
         D.in = osk;     /* the hints' glyphs: the input's own */
         dash_text_hints(&osk);
@@ -3382,6 +3801,19 @@ static void folders(const char ***out, int *n)
 /* A game started on its own that quit to the dashboard started this one
  * (win_main.c quit_to_dash) and waits for its first picture before it
  * goes, so the desktop doesn't show between the two: told once (#404). */
+static double g_told_at = -1;   /* when ready_signal told the game waiting (-1: not yet) */
+
+/* a game started on its own waits for this one (ready_signal) */
+static bool game_waits(void)
+{
+#ifdef _WIN32
+    const char *v = getenv("XBASED_READY");
+#else
+    const char *v = getenv("XBASED_READY_FD");
+#endif
+    return v && v[0];
+}
+
 static void ready_signal(void)
 {
     static bool told;
@@ -3389,6 +3821,7 @@ static void ready_signal(void)
         return;
     }
     told = true;
+    g_told_at = ui_time();
 #ifdef _WIN32
     const char *rv = getenv("XBASED_READY");
     if (rv && rv[0]) {
@@ -3415,6 +3848,9 @@ static void ready_signal(void)
 int dash_run(SDL_Window *win, const char *exe)
 {
     memset(&D, 0, sizeof(D));
+#ifdef XBASED_UWP
+    g_pad_first = true;
+#endif
     g_win = win;
     ptr_install(win);   /* xbased's pointer (pointer.h) */
 #ifdef XBASED_UWP
@@ -3467,6 +3903,13 @@ int dash_run(SDL_Window *win, const char *exe)
     bool was_scanning = true;
     bool was_child = false;
     double pads_at = 0;
+    /* a game run without the dashboard, or the image changed meanwhile;
+     * when a game started on its own quit to this one, once it's told and
+     * gone (it has the unit's files open till then) */
+    bool mu_sync_due = game_waits();
+    if (!mu_sync_due) {
+        dash_mu_sync();
+    }
     while (!D.quit) {
         lib_set_busy(child_running());  /* the scan goes on while a game plays, gently */
         if (child_running()) {
@@ -3590,6 +4033,7 @@ int dash_run(SDL_Window *win, const char *exe)
         case SCR_TRIGGERS: scr_triggers(); break;
         case SCR_MEMORY: scr_memory(); break;
         case SCR_MEMORY_TITLE: scr_memory_title(); break;
+        case SCR_GAME_SAVES: scr_game_saves(); break;
         case SCR_ONLINE: scr_online(); break;
         case SCR_ABOUT: scr_about(); break;
         case SCR_BROWSE: scr_browse(); break;
@@ -3648,6 +4092,10 @@ int dash_run(SDL_Window *win, const char *exe)
         auto_shot();
         ui_end();
         ready_signal();
+        if (mu_sync_due && ui_time() - g_told_at > 2.0 && !child_running()) {
+            mu_sync_due = false;
+            dash_mu_sync();
+        }
         D.anim += 1.0f / 60;
         /* xbased.ini changed by hand while xbased runs (a folder added in a
          * text editor): read again, or leaving would write the old one over it.
@@ -3838,6 +4286,9 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
                 void (*live)(const struct Config *global, const struct Config *game))
 {
     memset(&D, 0, sizeof(D));
+#ifdef XBASED_UWP
+    g_pad_first = true;
+#endif
     g_game_running = true;
     g_win = win;
     ptr_install(win);   /* xbased's pointer (pointer.h) */

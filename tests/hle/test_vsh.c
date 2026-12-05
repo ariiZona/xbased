@@ -59,7 +59,7 @@ static void test_program(void)
     HT_CHECK(strstr(buf, "(mulz(oPos.xyzw, R1.xxxx) + c[59].xyzw)") != NULL);
     HT_CHECK(strstr(buf, "gl_Position") != NULL);
     HT_CHECK(strstr(buf, "flat out vec4 vDiffuse") == NULL);
-    HT_CHECK(strstr(buf, "layout(location = 22) flat out vec4 vSnap;") != NULL);   /* the texel edges' move (ff.h) */
+    HT_CHECK(strstr(buf, "layout(location = 22) noperspective out vec4 vSnap;") != NULL);   /* the 2D places (ff.h) */
     k.flat = 1;
     HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
     HT_CHECK(strstr(buf, "layout(location = 0) flat out vec4 vDiffuse;") != NULL);

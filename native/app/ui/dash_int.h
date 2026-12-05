@@ -35,7 +35,7 @@ typedef struct In {
 enum Screen {
     SCR_MAIN, SCR_GAMES, SCR_GAME, SCR_GAME_SETTINGS, SCR_MODS, SCR_STATES, SCR_SETTINGS, SCR_CONTROLS,
     SCR_REMAP, SCR_MEMORY, SCR_MEMORY_TITLE, SCR_ONLINE, SCR_ABOUT, SCR_INGAME, SCR_INGAME_SLOTS, SCR_STICKS,
-    SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_COUNT
+    SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_GAME_SAVES, SCR_COUNT
 };
 
 typedef struct Dash {
@@ -72,10 +72,11 @@ typedef struct Dash {
     SDL_Keycode remap_last_key;
     int remap_last_pad;
     /* text entry */
-    char *edit_buf;
-    size_t edit_cap;
     const char *edit_key;
     char edit_tmp[256];
+    size_t edit_cur;            /* the caret: a byte of edit_tmp */
+    float edit_sx;              /* the text's start in its field (scrolled to the caret) */
+    double edit_t;              /* the last key typed: the caret shown steady after it */
     bool typing;                /* a text field takes the letters: they don't move or press */
 } Dash;
 
@@ -174,7 +175,9 @@ void scr_triggers(void);
 void scr_memory(void);
 void dash_import_poll(void);            /* xemu's saves, a memory unit's image: a file chosen, the outcome */
 void dash_mu_rows(List *l);             /* Settings > Controls: a memory unit's image in, the unit out (#533) */
+void dash_mu_sync(void);                /* the linked image and the unit made the same (#583) */
 void scr_memory_title(void);
+void scr_game_saves(void);              /* a game's saves, from its page (#563) */
 void scr_online(void);
 void scr_game_settings(void);
 void scr_mods(void);
@@ -193,6 +196,10 @@ void dash_find_next_view(void);
 /* The search screen pushed; typing: the keyboard up at once */
 void dash_find_open(bool typing);
 void dash_find_clear(void);    /* no search, no filters */
+bool dash_find_custom(void);    /* the games in the user's own order (#575) */
+/* The Games screen's order to change (the user's own): a game picked up,
+ * moved and put down there */
+void dash_games_reorder(void);
 void scr_find(void);
 /* The on-screen keyboard (dash_find.c) at (x, y), keys of ks, typing into
  * buf (cap) by the input given; true when Done is pressed. dash_text_type
@@ -200,6 +207,25 @@ void scr_find(void);
 bool dash_osk(float x, float y, float ks, const In *in, char *buf, size_t cap);
 void dash_text_type(char *buf, size_t cap, const char *s);
 void dash_text_rub_out(char *buf);
+/* A text field typed into in place (a game's name, an address): its key in
+ * D.edit_key, the text in D.edit_tmp, the caret at D.edit_cur (dash.c).
+ * dash_edit_begin starts it (the caret at the end), dash_edit_end ends it;
+ * dash_edit_type and dash_edit_rub_out type and delete at the caret,
+ * dash_edit_keys takes a keyboard's typing and keys (the arrows, Home, End,
+ * Backspace, Delete; Ctrl a word); dash_edit_row is the field's row
+ * (list_row's), the text and its caret as its value, a click placing the
+ * caret: true when chosen (Enter). */
+void dash_edit_begin(const char *key, const char *text);
+void dash_edit_end(void);
+void dash_edit_type(const char *s);
+void dash_edit_rub_out(void);
+void dash_edit_left(void);
+void dash_edit_right(void);
+void dash_edit_keys(void);
+bool dash_edit_row(List *l, const char *label);
+/* D.edit_tmp drawn from x, w wide, at ty, with its caret (scrolled to it;
+ * right: kept at the right while it fits) */
+void dash_edit_draw(float x, float w, float ty, float size, bool right);
 #ifdef XBASED_UWP
 /* The Xbox's text fields (an address, a game's name): no keyboard comes up
  * there for a gamepad, so one on the screen, in a panel over it. While a
@@ -208,7 +234,7 @@ void dash_text_rub_out(char *buf);
  * list draws the panel with it: true when it's done (Done, B, Enter), the
  * text in buf (cap) kept. Its hints are the screen's to draw (the keys'). */
 void dash_text_take(In *in);
-bool dash_text_panel(const In *in, const char *label, char *buf, size_t cap);
+bool dash_text_panel(const In *in, const char *label);     /* (D.edit_tmp's) */
 void dash_text_hints(const In *in);
 #endif
 /* The cover picker (dash_cover.c): box art to choose for g, by its name or

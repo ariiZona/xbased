@@ -222,7 +222,27 @@ static bool commit(NcKernel *k, uint32_t va, uint32_t size, bool zero)
         want += nc_vm_phys(k->vm, p) == UINT32_MAX ? NC_PAGE : 0;
     }
     if (want > nc_vm_free_bytes(k->vm)) {
-        return false;
+        /* the pages only the emulation spends, when they make up what's
+         * missing: the pool's empty chunks, then those over the threads'
+         * stacks (ps.c nc_ps_over_give_back). Crimson Skies commits 20 KiB
+         * after a mission's review with 12 free (more over its threads'
+         * stacks): refused, its allocator wrote to 0 and the game stopped on
+         * that screen (#578). Only then: a title sizing its heap by failures
+         * (64 MiB, then half...) would take them for commits refused anyway,
+         * the pool's to its heap and the reads past a stack's top they're
+         * there for (#316) faulting. */
+        const uint32_t free0 = nc_vm_free_bytes(k->vm);
+        if ((uint64_t)free0 + nc_pool_spare_bytes(k) + nc_ps_over_bytes(k) < want) {
+            return false;
+        }
+        nc_pool_give_back(k);
+        const uint32_t free1 = nc_vm_free_bytes(k->vm);
+        if (want > free1) {
+            nc_ps_over_give_back(k, want - free1);
+        }
+        if (want > nc_vm_free_bytes(k->vm)) {
+            return false;
+        }
     }
     struct { uint32_t va, len; } *got = NULL;
     unsigned ngot = 0, cap = 0;

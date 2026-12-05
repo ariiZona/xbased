@@ -785,6 +785,9 @@ void scr_settings(void)
         opt_int(&l, S_PRESS_AMOUNT, "press.amount", 10, 90, 5, 50, "%");   /* the pressure modifier's (#420) */
         row_rumble(&l);
         opt_bool(&l, S_PAUSE_DC, "pad.dcpause", true, false);  /* the game's menu as a player's pad goes (win_main.c) */
+#ifndef XBASED_UWP
+        opt_bool(&l, S_PAD_BG, "pad.bgignore", false, false);  /* another program's while the game is behind it (#592) */
+#endif
         {
             /* the face buttons as the controller prints them: a Nintendo
              * layout's A on the right (#337) */
@@ -2246,41 +2249,25 @@ static enum UiStr g_edit_label;    /* the field the keyboard's panel types into 
 static void text_field(List *l, enum UiStr label, const char *key, const char *def)
 {
     const char *v = cfg_get(&D.global, key);
-    const bool editing = D.edit_key == key;
-    char shown[300];
-    snprintf(shown, sizeof(shown), "%s%s", editing ? D.edit_tmp : v ? v : def,
-             editing && (int)(ui_time() * 2) % 2 ? "_" : "");
-    if (list_row(l, T(label), shown, NULL)) {
-        if (editing) {
-            cfg_set(&D.global, key, D.edit_tmp);
-            D.edit_key = NULL;
-            SDL_StopTextInput(SDL_GetKeyboardFocus());
-        } else {
-            D.edit_key = key;
-            snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", v ? v : def);
-            SDL_StartTextInput(SDL_GetKeyboardFocus());
+    if (D.edit_key != key) {
+        if (list_row(l, T(label), v ? v : def, NULL)) {
+            dash_edit_begin(key, v ? v : def);
 #ifdef XBASED_UWP
             g_edit_label = label;
-            D.typing = true;    /* a keyboard's letters type (not the keys' moves) */
 #endif
         }
+        return;
     }
-    if (editing) {
-        if (D.in.text && strlen(D.edit_tmp) + strlen(D.in.text) < sizeof(D.edit_tmp)) {
-            strcat(D.edit_tmp, D.in.text);
-        }
-        if (D.in.key == SDLK_BACKSPACE && D.edit_tmp[0]) {
-            D.edit_tmp[strlen(D.edit_tmp) - 1] = 0;
-            D.in.back = false;
-        }
-        if (D.in.key == SDLK_ESCAPE) {
-            D.edit_key = NULL;
-            SDL_StopTextInput(SDL_GetKeyboardFocus());
-            D.in.back = false;
-        }
-        if (!list_selected(l)) {
-            /* moved off: keep what was typed */
-        }
+    dash_edit_keys();
+    if (dash_edit_row(l, T(label))) {
+        cfg_set(&D.global, key, D.edit_tmp);
+        dash_edit_end();
+    } else if (D.in.key == SDLK_ESCAPE) {
+        dash_edit_end();    /* left as it was */
+        D.in.back = false;
+    } else if (!list_selected(l)) {
+        cfg_set(&D.global, key, D.edit_tmp);    /* moved off: what was typed kept */
+        dash_edit_end();
     }
 }
 
@@ -2348,11 +2335,9 @@ void scr_online(void)
             osk.mx = osk.my = -1;
             osk.pad = D.in.pad;
         }
-        if (dash_text_panel(&osk, T(g_edit_label), D.edit_tmp, sizeof(D.edit_tmp))) {
+        if (dash_text_panel(&osk, T(g_edit_label))) {
             cfg_set(&D.global, D.edit_key, D.edit_tmp);
-            D.edit_key = NULL;
-            D.typing = false;
-            SDL_StopTextInput(SDL_GetKeyboardFocus());
+            dash_edit_end();
         }
         D.in = osk;     /* the hints' glyphs: the input's own */
         dash_text_hints(&osk);

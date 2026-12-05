@@ -402,6 +402,18 @@ void im_device_name(const Config *c, int player, char *out, size_t n)
 #ifdef XBASED_UWP
         char plain[128];
         nm = nm ? plain_name(nm, plain, sizeof(plain)) : NULL;
+        for (const char *q = nm; q && *q; q++) {
+            if ((unsigned char)*q >= 0x80) {
+                /* still not plain letters (look-alikes these don't know):
+                 * the kind of controller instead */
+                const SDL_GamepadType t = SDL_GetGamepadTypeForID(ids[d - 1]);
+                nm = t == SDL_GAMEPAD_TYPE_XBOX360 ? "Xbox 360"
+                     : t == SDL_GAMEPAD_TYPE_XBOXONE ? "Xbox"
+                     : t == SDL_GAMEPAD_TYPE_PS4 ? "DualShock 4"
+                     : t == SDL_GAMEPAD_TYPE_PS5 ? "DualSense" : T(S_HK_PAD);
+                break;
+            }
+        }
 #endif
         snprintf(out, n, "%d: %s", d, nm ? nm : "-");
         SDL_free(ids);
@@ -522,25 +534,65 @@ static const struct { const char *v, *label; int code; } k_hkp[] = {
     {"back+down", "Back + D-pad down", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_DOWN},
     {"back+left", "Back + D-pad left", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_LEFT},
     {"back+right", "Back + D-pad right", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+#ifdef XBASED_UWP
+    /* (the menu's, which Back + Start opens whatever is set: the Xbox's
+     * menu row says so) */
+    {"back+start", "Back + Start", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_START},
+#endif
 };
 /* the menu keeps the Guide button's tap (it always opened it), a
  * screenshot the Share button's; the rest none until set */
+#ifdef XBASED_UWP
+/* the Xbox keeps Guide and Share for itself (games never see them) and has
+ * no touchpad: only Back with a button there, and the menu stays on Back +
+ * Start */
+static const char *const k_hkp_def[IM_HOTKEYS] = {"back+start", "none", "none", "none", "none", "none", "none",
+                                                  "none", "none"};
+
+static bool hkp_shown(int i)
+{
+    return k_hkp[i].code == IM_HKP_NONE || k_hkp[i].code >= IM_HKP_BACK_WITH;
+}
+#else
 static const char *const k_hkp_def[IM_HOTKEYS] = {"guide", "none", "none", "none", "none", "none", "share", "none",
                                                   "none"};
 
+static bool hkp_shown(int i)
+{
+    (void)i;
+    return true;
+}
+#endif
+
+/* the i-th choice this build offers */
+static int hkp_at(int i)
+{
+    for (int k = 0; k < (int)(sizeof(k_hkp) / sizeof(k_hkp[0])); k++) {
+        if (hkp_shown(k) && i-- == 0) {
+            return k;
+        }
+    }
+    return 0;
+}
+
 int im_hkpad_count(void)
 {
-    return (int)(sizeof(k_hkp) / sizeof(k_hkp[0]));
+    int n = 0;
+    for (int k = 0; k < (int)(sizeof(k_hkp) / sizeof(k_hkp[0])); k++) {
+        n += hkp_shown(k);
+    }
+    return n;
 }
 
 const char *im_hkpad_value(int i)
 {
-    return k_hkp[i].v;
+    return k_hkp[hkp_at(i)].v;
 }
 
 const char *im_hkpad_label(int i)
 {
-    return k_hkp[i].label ? k_hkp[i].label : T(S_NONE);
+    const int k = hkp_at(i);
+    return k_hkp[k].label ? k_hkp[k].label : T(S_NONE);
 }
 
 const char *im_hkpad_default(int h)
@@ -551,8 +603,8 @@ const char *im_hkpad_default(int h)
 static int hkpad_code(const char *v)
 {
     for (int i = 0; v && i < im_hkpad_count(); i++) {
-        if (!SDL_strcasecmp(v, k_hkp[i].v)) {
-            return k_hkp[i].code;
+        if (!SDL_strcasecmp(v, im_hkpad_value(i))) {
+            return k_hkp[hkp_at(i)].code;
         }
     }
     return IM_HKP_NONE;
@@ -666,6 +718,11 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
                                              ? 1.0f
                                              : SDL_clamp(atoi(rv), 0, 300) / 100.0f;
     m->dc_pause = cfg_bool(global, "pad.dcpause", true);
+#ifdef XBASED_UWP
+    m->bg_ignore = false;   /* (the Xbox: the app is always the one in front) */
+#else
+    m->bg_ignore = cfg_bool(global, "pad.bgignore", false);
+#endif
     im_set_face(global);
     const Config *ms = game && cfg_get(game, "mouse.stick") ? game : global;
     const char *stick = cfg_get(ms, "mouse.stick");

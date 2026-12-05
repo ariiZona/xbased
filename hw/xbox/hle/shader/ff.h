@@ -384,36 +384,48 @@ static inline const char *hle_push_glsl(void)
  * row as an earlier pass left them, and Splinter Cell Chaos Theory's bloom
  * blurred the blue its EMF vision had left there into a band along the
  * frame's left and top. Positions on a texel's centre move to its first
- * image pixel's: the texel is covered, or not, whole. The move, in image
- * pixels, goes to the pixel stage (vSnap, the provoking vertex's: every
- * vertex of a 2D quad moves alike), which reads the texture coordinates
- * where they were before it (HLE_UNSNAP_GLSL): moved with the vertices,
- * each texel's image ran 0.42 of a texel (at 6x) past where the NV2A's
- * samples stop, and a font's quad sampled its neighbour's first column
- * along its right and bottom edges, a second line beside every letter of
- * Area 51's HUD and menus. In a 2D draw (HLE_FLAT2D_FLAG) a position is on
- * a texel's centre where the NV2A's 1/16 truncation puts it there, within
- * [-1/32, 1/32) of it here: Fable's title tiles share edges 2e-5 pixel
- * apart (their corners' float error), one on 256.5 and the next just off
- * it, so one moved and the other didn't, and a row of image pixels between
- * them showed the black under the background, a thin line across the
- * screen above 1x (#484). 3D draws move exact centres alone, as before.
- * The vertex stages declare HLE_SNAP_OUT_GLSL and clear vSnap first. */
+ * image pixel's: the texel is covered, or not, whole. 3D draws move those
+ * alone (a vertex placed apart from the rest tilts a decal against its
+ * surface).
+ *
+ * A 2D draw's (HLE_FLAT2D_FLAG) vertices move to where the console's
+ * coverage changes: first to the 1/16 pixel the NV2A's truncation puts them
+ * on (here within [-1/32, 1/32) of it: HLE_SUBPIXEL_GLSL), then to the edge
+ * of the console pixel whose centre that edge decides, p = ceil(x - 0.5),
+ * one rule for left and right edges both, top and bottom too. Each console
+ * pixel then is the same primitive's over all its image pixels, the one the
+ * NV2A draws it with, and snap2d reads it there, in that primitive. Moved
+ * only onto the image's pixel centres, the edges between 2D tiles stayed
+ * where they lie: Sonic Heroes' title art, tiles at 256.22 and on as it
+ * slides in, put an image pixel on one side and its console pixel's centre
+ * on the other at 2x, read past its tile's texture into the next texel row,
+ * a seam down and across the picture (#565); Fable's title tiles, 2e-5
+ * pixel apart (their corners' float error), one moved and the other didn't,
+ * a row of image pixels between them showing the black under the
+ * background (#484). The texture coordinates stay where the console has
+ * them: the pixel stage gets the vertices' console places (vSnap.xy, the
+ * 1/16 ones) and their moved ones (zw), both interpolated without
+ * perspective, and reads each coordinate where the image pixel lies on the
+ * console's quad (HLE_UNSNAP_GLSL). Moved with the vertices, each texel's
+ * image ran 0.42 of a texel (at 6x) past where the NV2A's samples stop,
+ * and a font's quad sampled its neighbour's first column along its right
+ * and bottom edges, a second line beside every letter of Area 51's HUD and
+ * menus. Points and lines keep their places (bit 12 set for them: vk/draw.c),
+ * a point's square on its centre. The vertex stages declare
+ * HLE_SNAP_OUT_GLSL and clear vSnap first. */
 #define HLE_TEXEL_EDGE_FLAG 4096u
 #define HLE_TEXEL_EDGE_GLSL(v) \
     "  { uint rsc = (pc.flags >> 16) & 255u;\n" \
     "    if (rsc > 1u && (pc.flags & 4096u) == 0u) {\n" \
-    "      vec2 f = fract(" v ");\n" \
-    "      vec2 e = (pc.flags & 8192u) != 0u ?\n" \
-    "          vec2(greaterThanEqual(f, vec2(0.46875))) * vec2(lessThan(f, vec2(0.53125))) *\n" \
-    "              (f - 0.5 / float(rsc)) :\n" \
-    "          vec2(equal(f, vec2(0.5))) * (0.5 - 0.5 / float(rsc));\n" \
-    "      vSnap.z = float(all(lessThan(abs(fract(" v " * 2.0 + 0.5) - 0.5), vec2(0.001))));\n" \
-    "      " v " -= e;\n" \
-    "      vSnap.xy = e * float(rsc); } }\n"
-/* vSnap: xy the move (image pixels), z 1 when the vertex is on the console's
- * pixel grid (a centre or an edge, both ways: a 2D quad's) */
-#define HLE_SNAP_OUT_GLSL "layout(location = 22) flat out vec4 vSnap;\n"
+    "      if ((pc.flags & 8192u) != 0u) {\n" \
+    "        vSnap.xy = floor(" v " * 16.0 + 0.5) * 0.0625;\n" \
+    "        " v " = ceil(vSnap.xy - 0.5);\n" \
+    "        vSnap.zw = " v ";\n" \
+    "      } else {\n" \
+    "        " v " -= vec2(equal(fract(" v "), vec2(0.5))) * (0.5 - 0.5 / float(rsc)); } } }\n"
+/* vSnap (2D draws): xy the vertex's place on the console, zw where it was
+ * moved to (D3D screen pixels) */
+#define HLE_SNAP_OUT_GLSL "layout(location = 22) noperspective out vec4 vSnap;\n"
 /* A 2D draw's pixel stage (vk/draw.c two_d, decided on the CPU once a
  * draw: positions without perspective on the frame, whatever matrix or
  * program places them, no depth test that decides anything, a texture of
@@ -422,8 +434,11 @@ static inline const char *hle_push_glsl(void)
  * code (the keys' two_d, HLE_FLAT2D_FLAG for the interpreters), every other
  * draw's samples as interpolated and costs what it did before it.
  *
- * unsnap: t (an interpolated texture coordinate) where the vertices were
- * before HLE_TEXEL_EDGE_GLSL moved them; unmoved, t as it is.
+ * unsnap: t (an interpolated texture coordinate) where the image pixel lies
+ * on the console's primitive, not the moved one (HLE_TEXEL_EDGE_GLSL): t is
+ * the console's at vSnap.xy, the point of its primitive with the same
+ * weights, and moves by its derivatives as far as vSnap.xy is from the image
+ * pixel (vSnap.zw), in image pixels through vSnap.xy's own derivatives.
  *
  * snap2d (s: the stage, a 2D one; t unsnapped): a texture of the console's
  * resolution (HleFfPush.flags bit 4 + s clear: not a target at the
@@ -438,9 +453,8 @@ static inline const char *hle_push_glsl(void)
  * places at the depth they stand in) came out some sharp, some smooth. A
  * texture stretched over more pixels than texels keeps its smooth reading
  * (its edge texels barely move), and a target at the scale keeps its own
- * detail. Both before any discard (their derivatives); the draw's words
- * and vSnap (flat: the primitive's, so the same in all of a quad's
- * invocations, helpers too) keep the derivatives in uniform control flow.
+ * detail. Both before any discard (their derivatives), their branches
+ * on the draw's words alone (uniform control flow).
  * In every draw's shaders (1.2.19, 1.2.21) the 2D reading cost Midnight
  * Club 3 at 5x 45%, then 14% more GPU time than 1.2.18 (#482); over its
  * screen-facing sprites and 256 x 256 effect passes, still 15% at 8x. */
@@ -458,11 +472,15 @@ static inline const char *hle_push_glsl(void)
     "  if ((pc.tex[s] & 0x80000000u) != 0u)\n" \
     "    uv += (1.0 / 256.0) / vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(" ti ")], uSmp[0]), 0));\n"
 #define HLE_UNSNAP_GLSL \
-    "layout(location = 22) flat in vec4 vSnap;\n" \
+    "layout(location = 22) noperspective in vec4 vSnap;\n" \
     "vec4 unsnap(vec4 t) {\n" \
-    "  if ((pc.flags & 8192u) == 0u || (vSnap.x == 0.0 && vSnap.y == 0.0)) return t;\n" \
+    "  if ((pc.flags & 12288u) != 8192u || ((pc.flags >> 16) & 255u) <= 1u) return t;\n" \
     "  vec4 dx = dFdx(t), dy = dFdy(t);\n" \
-    "  return t - (vSnap.x != 0.0 ? dx * vSnap.x : vec4(0.0)) - (vSnap.y != 0.0 ? dy * vSnap.y : vec4(0.0));\n" \
+    "  vec2 ox = dFdx(vSnap.xy), oy = dFdy(vSnap.xy), d = vSnap.zw - vSnap.xy;\n" \
+    "  float det = ox.x * oy.y - oy.x * ox.y;\n" \
+    "  if (abs(det) < 1.0e-12) return t;\n" \
+    "  vec2 k = vec2(d.x * oy.y - oy.x * d.y, ox.x * d.y - d.x * ox.y) / det;\n" \
+    "  return t + dx * k.x + dy * k.y;\n" \
     "}\n" \
     "vec4 snap2d(uint s, vec4 t) {\n" \
     "  uint rsc = (pc.flags >> 16) & 255u;\n" \

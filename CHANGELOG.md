@@ -1,5 +1,93 @@
 # xbased changelog
 
+## 1.2.32 (2026-12)
+
+### New
+- 2D smoothing above 1x internal resolution (#582). A game's text, icons
+  and bars kept the console's square pixels at a higher resolution, while
+  the console's own picture scaled up bilinearly is smooth. With bilinear
+  or FSR scaling, the steps between those pixels are now spread the way a
+  bilinear scale-up spreads them. It runs on the finished picture, outside
+  the emulation, and only on the 2D parts, so the 3D picture stays as
+  sharp as before. Nearest and integer scaling keep the square pixels.
+- The games in your own order (#575). Pick Custom in the search's Order,
+  and Change order (the triggers) on the Games screen lets you pick a
+  game up, move it with the d-pad, the stick or the mouse, and put it
+  down where you want it.
+- Text fields typed into in place, such as a game's name, have a cursor
+  you move with the arrows, Home and End, so you can change part of a
+  name without deleting it all (#575).
+- Saved games on each game's page (#563). It lists that game's saves,
+  shows where its saves and save states are, opens those folders, and
+  imports and exports saves.
+- Ignore controllers in background, in Settings › Controls on Windows
+  and Linux, off by default (#592). With it on, a game whose window is behind another
+  program gets no buttons, shortcuts or rumble, and the menus don't move
+  either, so the controllers can be used elsewhere meanwhile.
+- A memory unit image you import or save stays linked to the unit (#583).
+  Before and after each game and when the dashboard starts, the unit's
+  changes are written to the image, and an image changed elsewhere, such
+  as in xemu, is brought in. When both changed, the newer one wins.
+  Settings › Controls shows the linked image and unlinks it. An image
+  brought in replaces the unit only once it has been read whole.
+
+### Xbox Series X|S
+- A game picked in the dashboard starts in the same app, with no restart,
+  so the console's splash screen and the app's logo no longer come up at
+  every launch.
+- The controller shortcuts use Back with another button, and the menu
+  opens with Back + Start. The console keeps Guide and Share for itself.
+- xbased.log is written on the Xbox too.
+- Pipelines are built whole ahead of time on the Xbox's graphics driver,
+  stencil and depth offset states included. Rayman 3 used to stop for a
+  moment now and then even with its shader cache ready, and now plays
+  with no hitches.
+- Texture bindings are kept from one frame to the next instead of being
+  made again for every draw, about 40% less work on the render thread in
+  Project Gotham Racing (#586).
+
+### Fixes
+- Project Gotham Racing slowed down to the 40s in Quick Race, worst on
+  Tokyo on Hard (#586). DirectSound checks the sound chip's queue for
+  room thousands of times a frame with a compare that went through a slow
+  path every time. Those compares now run fast, and on a Series X the
+  same race goes from about 46 to a steady 60.
+- Rally Fusion: Race of Champions froze loading the first race (#584).
+  It copies its level packs to the cache drive with background writes and
+  reuses the buffer right away, and the copy read the buffer too late. A
+  write's bytes are now taken when the game asks for it, as on a console.
+- Crimson Skies stopped after a mission's review (#578). The game asks
+  for a little more memory there, and the emulator's own spare pages are
+  now given back before a request is refused.
+- On Linux, extra xbased windows could open during a session, sometimes
+  with another game on top of the one being played (#577, #590). The
+  session's window now stays while any run of it is still going.
+- Some 2D screens showed seams between tiles above 1x internal
+  resolution, as in Sonic Heroes (#565). The edges of flat 2D draws are
+  now placed on the console's own pixels, so the pieces meet at any
+  scale.
+- Devices that aren't controllers, such as a keyboard's media keys, a
+  touchpad or a pen tablet, no longer take a player slot (#581). In the
+  Tony Hawk games, which read every port, one of them spun the menus on
+  its own. Dance mats and arcade panels still count as controllers.
+- Memory unit images had the wrong cluster size written in them, so xemu
+  and fatxfs saw their folders empty, and an xemu image came in with none
+  of its saves (#583). They're now written as a console and xemu write
+  them, and images from earlier versions still come in. A blank image is
+  erased and formatted, as a console does.
+- A game's Widescreen setting couldn't go back to Use global setting
+  (#593). It's now its own setting per game, with Use global setting, On
+  and Off, and the game no longer keeps a copy of the global video modes.
+- Forza Motorsport hitched more and more the longer a session went on
+  (#588). Once its texture table fills, it drops hundreds of textures at
+  a time, and they're now freed a few at a time over the frames instead
+  of all at once.
+- Grey discs under the characters in Sonic Riders' cutscenes (#591). The
+  shadow volume passes there now only mark the shadow, as in the races.
+- Mute in background didn't mute on Windows when a game ran in its
+  session window. Whether the game is in front is now asked of the
+  system.
+
 ## 1.2.31 (2026-12)
 
 ### Xbox Series X|S

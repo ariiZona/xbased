@@ -2783,6 +2783,8 @@ static void reap(void)
         hle_surf_reap(done);
         hle_draw_tex_reap(done);
         vis_reap(done);
+    } else if (hle_draw_tex_due()) {
+        hle_draw_tex_reap(done);        /* the ones left by the last look (#588) */
     }
 }
 

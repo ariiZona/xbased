@@ -1729,6 +1729,7 @@ void nc_frame_close(void *frame, void *to)
 #include <dlfcn.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1887,6 +1888,18 @@ static void frame_fs_mode(SDL_Window *w, bool fs60)
     SDL_free(ms);
 }
 
+/* A run of this session still going: the runs are this process's children
+ * (the first, and the later ones through PR_SET_CHILD_SUBREAPER as the run
+ * that started each one ends), in its process group; a dashboard a run
+ * started is in a session of its own (win_main.c start_dashboard) */
+static bool runs_alive(void)
+{
+    pid_t r;
+    while ((r = waitpid(0, NULL, WNOHANG)) > 0) {
+    }
+    return r == 0;
+}
+
 /* the frame's process: an SDL window of its own on X11, the runs' windows
  * inside it */
 static int frame_run(int wfd, pid_t run, bool fs, bool fs60)
@@ -1917,6 +1930,10 @@ static int frame_run(int wfd, pid_t run, bool fs, bool fs60)
         return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
     }
     X.SetErrorHandler(x_errors);
+    /* a run started again (a relaunch, a state loaded, an option that needs
+     * it) is a child of the run before it, which ends once the new one has
+     * drawn: this process's then, followed below */
+    prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     g_msg_atom = X.InternAtom(d, "_XBASED_FRAME", False);
     g_min_atom = X.InternAtom(d, "_XBASED_MINIMIZED", False);
     g_fw = fw;
@@ -2035,14 +2052,19 @@ static int frame_run(int wfd, pid_t run, bool fs, bool fs60)
             if (!gone) {
                 gone = now;
                 SDL_HideWindow(w);      /* what's behind (the dashboard) at once */
-            } else if (now - gone > FRAME_LINGER_MS) {
+            } else if (now - gone > FRAME_LINGER_MS && !runs_alive()) {
                 break;
             }
-        } else if (now - t0 > FRAME_WAIT_MS) {
+        } else if (now - t0 > FRAME_WAIT_MS && !runs_alive()) {
             break;  /* the first run never came */
         }
+        /* (not while a run goes on without its window in here: a new run
+         * slower to draw than the old one waited for, a first one slow to
+         * start. This process's end is the game's to the dashboard, which
+         * came back over the game still running and, reading the pads in
+         * the background, started another game over it, #577) */
         while (waitpid(-1, NULL, WNOHANG) > 0) {
-            /* the runs that ended (the first is this process's child) */
+            /* the runs that ended, and a dashboard one started */
         }
     }
     SDL_DestroyWindow(w);

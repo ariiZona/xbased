@@ -795,6 +795,18 @@ void nc_dev_nv2a_display_nominal(uint64_t period_ns)
     __atomic_store_n(&g_disp_nominal_ns, period_ns, __ATOMIC_RELAXED);
 }
 
+#ifdef XBASED_UWP
+uint64_t nc_dev_nv2a_display_period(void)
+{
+    return __atomic_load_n(&g_disp_period_ns, __ATOMIC_RELAXED);
+}
+
+uint64_t nc_dev_nv2a_last_vblank(void)
+{
+    return __atomic_load_n(&g_last_vblank_ns, __ATOMIC_ACQUIRE);
+}
+#endif
+
 uint64_t nc_dev_nv2a_next_vsync(uint64_t after)
 {
     const uint64_t vs = __atomic_load_n(&g_disp_vsync_ns, __ATOMIC_ACQUIRE);
@@ -942,7 +954,13 @@ static uint64_t grid_at_or_after(uint64_t t, uint64_t vs, uint64_t pd, int64_t a
  * own clock a little off. At 5 % a 50 Hz title's vblank kept to three
  * refreshes of a 144 Hz display (20.8 ms) or five of 240 Hz: it ran at 48
  * fps, 4 % slow (Crash Bandicoot's European disc at Original). */
+#ifdef XBASED_UWP
+/* The Xbox: its clock has the console's 60 Hz output at 59.44 Hz, 0.84 %
+ * off the 59.94 Hz vblank, too near 1 % to keep to it surely */
+#define LOCK_PART 50
+#else
 #define LOCK_PART 100
+#endif
 
 static unsigned g_vblank_k;     /* the display's refreshes a vblank, locked (0: not) */
 

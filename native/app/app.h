@@ -57,5 +57,9 @@ bool nc_present_shown(void);
 
 /* vsync.c — the panel's vsyncs to the emulated display's vblank clock. */
 void nc_vsync_start(void);
+#ifdef XBASED_UWP
+/* A frame presented then (the Xbox: how long after its vblank, for the lead) */
+void nc_vsync_presented(uint64_t ns);
+#endif
 
 #endif

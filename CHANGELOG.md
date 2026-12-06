@@ -32,6 +32,11 @@
   brought in replaces the unit only once it has been read whole.
 
 ### Xbox Series X|S
+- Games at 60 fps no longer hitch every couple of seconds. The emulated
+  display kept its own 59.94 Hz beside the console's output, so every 2 s
+  or so one frame was shown twice and the next one never. It now keeps to
+  the console's own refresh, at 60 or 120 Hz and with VRR allowed, and
+  each frame goes out midway through a refresh, with no added lag.
 - A game picked in the dashboard starts in the same app, with no restart,
   so the console's splash screen and the app's logo no longer come up at
   every launch.

@@ -352,5 +352,12 @@ bool nc_present_frame(HleWindow *win)
     }
     hle_present_set_osd(g_show_fps ? (g_fps > 0 ? g_fps : 0.01f) : 0);
     hle_present_end(sx, sy, fxaa, upscale, g_dbg.average, g_down, key);
+#ifdef XBASED_UWP
+    static uint32_t s_fronts;
+    if (fronts != s_fronts) {
+        s_fronts = fronts;
+        nc_vsync_presented(now_ns());   /* a new frame's (its lead after its vblank) */
+    }
+#endif
     return true;
 }

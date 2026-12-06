@@ -1473,7 +1473,7 @@ static void writeback_reads(uint32_t id, bool reads)
     rb->arena_off = HLE_RB_DIRECT;
     rb->rows = len / d->pitch;
     const uint64_t lv = hle_fe_last_value() + 1;                /* the next submission */
-    hle_res_rb_land(rb, fb, len, lv);
+    hle_res_rb_land(rb, fb, len, lv, false);
     hle_barrier_arm(d->pa, len, lv);
     if (reads) {
         hle_barrier_guard(d->pa, len);
@@ -4464,7 +4464,7 @@ static unsigned writeback_range(uint32_t pa, uint32_t end, bool gpu_newer, const
         rb->pitch = next->d.pitch;
         rb->arena_off = HLE_RB_DIRECT;
         rb->rows = len / next->d.pitch;
-        hle_res_rb_land(rb, fb, len, v);
+        hle_res_rb_land(rb, fb, len, v, false);
         hle_barrier_arm(next->d.pa, len, v);
         hle_fe_commit();
         wb_note(next->d.pa, len, v);
@@ -5338,11 +5338,18 @@ static void emit(HleCmdDraw *d)
      * clipped where the domes cross w = 0) came out a last bit apart from
      * triangle to triangle, and the later layers lost whole triangles to
      * the first: bare wedges and stepped streaks in the sky (#438, #57). As
-     * the draw's depth range it is that one value at every pixel. */
+     * the draw's depth range it is that one value at every pixel. A program
+     * that moves a constant to oPos.z is the same: Crash Twinsanity draws its
+     * sky dome at the depth maximum, every vertex on the far plane (z = w
+     * through the clip space), and where the dome crossed w = 0 the clipper
+     * took whole triangles off it, the frames before showing through in
+     * blocks that came and went with the camera (#597). */
     d->zconst = -1.0f;
-    if (!ff && g_pd.vuse_ok && g_pd.vuse.zvp && !(g_pd.consts[VPSCL][2] & 0x7FFFFFFFu)) {   /* (+-0) */
+    const bool zvp = g_pd.vuse_ok && g_pd.vuse.zvp && !(g_pd.consts[VPSCL][2] & 0x7FFFFFFFu);    /* (+-0) */
+    if (!ff && (zvp || (g_pd.vuse_ok && g_pd.vuse.zc >= 0))) {
+        const int zc = zvp ? (VPSCL + 1) * 4 + 2 : g_pd.vuse.zc;
         float z;
-        memcpy(&z, &g_pd.consts[VPSCL + 1][2], sizeof(z));
+        memcpy(&z, &g_pd.consts[zc >> 2][zc & 3], sizeof(z));
         const float zs = d->zscale;
         const float zn = z * zs + z * (zs == 0x1p-24f || zs == 0x1p-16f ? zs * zs : 0.0f);
         d->zconst = zn >= 0.0f && zn <= 1.0f ? zn : -1.0f;  /* (past the planes: culled, as before) */
@@ -6490,6 +6497,9 @@ static struct {
     unsigned npend;
     unsigned wants;                     /* learned targets drawn into since their landing */
     uint64_t lands, copies, waits;      /* landings asked for, copies queued, decoder waits */
+    bool store_ask;                     /* coh_land for the guest's store into the target's
+                                           memory (coh_serve): its bytes on hot edge pages
+                                           stay (vk/timeline.c land_edges) */
 } g_coh;
 
 /* A colour target the coherence keeps: its bytes in memory */
@@ -6802,7 +6812,8 @@ static uint64_t coh_land(PbObj *o)
         rb->h = o->d.h;
         hle_barrier_arm_keep(o->d.pa, len, v);
         hle_fe_commit();
-        queued = hle_tl_land_swz(v, fb - 1, o->d.pa, o->d.w, o->d.h, fi->bpp / 8, coh_landed, token);
+        queued = hle_tl_land_swz(v, fb - 1, o->d.pa, o->d.w, o->d.h, fi->bpp / 8, coh_landed, token,
+                                 g_coh.store_ask);
     } else {
         rb->pa = o->d.pa;
         rb->pitch = lpitch;
@@ -6818,7 +6829,7 @@ static uint64_t coh_land(PbObj *o)
                     o->d.pa, o->d.w, o->d.h, clen / lpitch);
         }
         rb->rows = clen / lpitch;
-        hle_res_rb_land(rb, fb, clen, v);
+        hle_res_rb_land(rb, fb, clen, v, g_coh.store_ask);
         hle_barrier_arm_keep(o->d.pa, len, v);
         hle_fe_commit();
         queued = hle_tl_land_note(v, coh_landed, token);
@@ -7110,7 +7121,9 @@ static void coh_serve(void)
              * rest of it there): landed at fences from now on */
             best->learned = true;
         }
+        g_coh.store_ask = !g_fill.read;
         v = coh_land(best);
+        g_coh.store_ask = false;
     }
     g_fill.v = v;
     __atomic_store_n(&g_fill.state, FILL_DONE, __ATOMIC_RELEASE);
@@ -7305,7 +7318,7 @@ static uint64_t vb_land_depth(PbObj *x)
     rb->pitch = pitch;
     rb->arena_off = HLE_RB_DIRECT;
     rb->rows = x->d.h;
-    hle_res_rb_land(rb, fb, len, v);
+    hle_res_rb_land(rb, fb, len, v, false);
     hle_barrier_arm(x->d.pa, len, v);
     hle_fe_commit();
     wb_note(x->d.pa, len, v);

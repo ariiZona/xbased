@@ -327,6 +327,9 @@ static const char k_ff_lib[] =
     "const int LAMB = %d, LDIF = %d, LSPC = %d, LRNG = %d, LHALF = %d, LDIR = %d, LSPOT = %d, LPOS = %d, LATT = %d;\n"
     "uint kb(uint i) { return (cw(%uu + (i >> 2)) >> (8u * (i & 3u))) & 255u; }\n"
     "vec4 XF(vec4 v, int b) { return vec4(dot(v, c[b]), dot(v, c[b + 1]), dot(v, c[b + 2]), dot(v, c[b + 3])); }\n"
+    "vec4 XFN(vec4 v, int b) {\n"
+    "  return vec4(nvdot(v, c[b]), nvdot(v, c[b + 1]), nvdot(v, c[b + 2]), nvdot(v, c[b + 3]));\n"
+    "}\n"
     /* ffhw.c src_rgb: the material's (the register holds it), the diffuse or the specular register */
     "vec3 srgb(uint s) { return s == 1u ? V[3].rgb : s == 2u ? V[4].rgb : vec3(1.0); }\n";
 
@@ -443,10 +446,11 @@ static const char k_ff_body[] =
     "  } else {\n"
     "    O[6].x = max(c[CPAR].z, 1.0);\n"
     "  }\n"
-    "  vec4 sp = XF(sk != 0u ? tPos : pos, CC);\n"
+    /* ffhw.c's screen position: DP4s rounded once, RCC and a multiply */
+    "  vec4 sp = XFN(sk != 0u ? tPos : pos, CC);\n"
     "  float aw = clamp(abs(sp.w), 5.421011e-20, 1.8446744e19);\n"
     "  float sw = sp.w < 0.0 ? -aw : aw;\n"
-    "  O[0] = vec4(sp.xyz / sw + c[CVP].xyz, sw);\n";
+    "  O[0] = vec4((mulz(sp.xyzz, rcc4(sp.w)) + c[CVP].xyzz).xyz, sw);\n";
 
 size_t hle_uber_ff_vs_glsl(char *buf, size_t cap, unsigned set)
 {

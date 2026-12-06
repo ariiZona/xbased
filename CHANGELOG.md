@@ -1,5 +1,31 @@
 # xbased changelog
 
+## 1.2.33 (2026-12)
+
+### Fixes
+- Forza Motorsport could stop on its "dirty or damaged disc" screen after
+  a few races (#595). Back in the menus the game unpacks a large texture
+  into memory its cars' reflections had used during the race, and a few
+  hundred bytes of those reflections were put back over the texture after
+  the game had already written them, so its checksum failed. The game's
+  own writes there now stay.
+- Thin dark lines crossed the lit floor in Splinter Cell: Pandora Tomorrow
+  and moved with the camera (#596). The game draws the floor and then
+  lights it again in a second pass that has to land on exactly the same
+  depth, and the first pass worked its positions out slightly
+  differently. Both are now worked out the way the console does it.
+- Crash Twinsanity's sky flickered, with blocks of earlier frames showing
+  through as the camera moved (#597). The sky dome is drawn at the
+  farthest depth, and where it reached behind the camera whole triangles
+  of it were cut away. It now keeps that depth everywhere, as on a
+  console.
+
+### Xbox Series X|S
+- Moving between some menus in Splinter Cell: Pandora Tomorrow showed the
+  xbased logo for a moment, because the game restarts itself there. The
+  console's splash screen is now plain black, as between the dashboard
+  and a game, and the last picture is no longer held over the restart.
+
 ## 1.2.32 (2026-12)
 
 ### New

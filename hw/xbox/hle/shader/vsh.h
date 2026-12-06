@@ -60,6 +60,10 @@ typedef struct HleVshUse {
     bool zvp;                   /* oPos.z is a product with c[58].z plus c[59].z (the XDK's
                                    viewport transform): with c[58].z 0 every vertex's depth
                                    is c[59].z (a viewport of MinZ = MaxZ) */
+    int16_t zc;                 /* oPos.z a constant's component moved there as it is (MOV,
+                                   by either unit, directly or through registers): 4 * the
+                                   constant + the component, every vertex's depth; -1 any
+                                   other z */
 } HleVshUse;
 #define HLE_VSH_WDEP_V0W  1u    /* the position's w (D3D's pre-transformed vertices: 1 / rhw) */
 #define HLE_VSH_WDEP_MORE 2u    /* any other vertex input, or an operation not followed */

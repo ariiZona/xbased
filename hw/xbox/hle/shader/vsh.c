@@ -476,6 +476,45 @@ static void zk_write(const Nv2aVshOperation *o, const uint8_t *v, uint8_t (*t)[4
     }
 }
 
+/* A register component that holds a constant's component moved there as it
+ * is (MOV, by either unit, directly or through registers): 4 * the constant
+ * + the component, -1 anything else */
+static int16_t zs_op(const Nv2aVshOperation *o, unsigned c, const int16_t (*t)[4])
+{
+    const Nv2aVshInput *in = &o->inputs[0];
+    const unsigned s = in->swizzle[c] & 3;
+    if (o->opcode != NV2AOP_MOV || in->is_negated) {
+        return -1;
+    }
+    if (in->type == NV2ART_CONTEXT && !in->is_relative && in->index < HLE_VSH_CONSTANTS) {
+        return (int16_t)(in->index * 4 + s);
+    }
+    if (in->type == NV2ART_TEMPORARY && in->index <= 12) {
+        return t[in->index][s];
+    }
+    return -1;
+}
+
+static void zs_write(const Nv2aVshOperation *o, const int16_t *v, int16_t (*t)[4])
+{
+    for (unsigned i = 0; i < 2; i++) {
+        const Nv2aVshOutput *out = &o->outputs[i];
+        unsigned r;
+        if (out->type == NV2ART_TEMPORARY && out->index <= 12) {
+            r = out->index;
+        } else if (out->type == NV2ART_OUTPUT && (out->index & 15) == 0) {
+            r = 12;
+        } else {
+            continue;
+        }
+        for (unsigned c = 0; c < 4; c++) {
+            if (out->writemask & (8u >> c)) {
+                t[r][c] = v[c];
+            }
+        }
+    }
+}
+
 bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u)
 {
     bool any = false;
@@ -486,12 +525,15 @@ bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u)
     u->wpos = -1;
     u->wdep = HLE_VSH_WDEP_MORE;
     u->zvp = false;
+    u->zc = -1;
     WKind t[13][4];
     uint8_t zt[13][4];
+    int16_t zs[13][4];
     for (unsigned i = 0; i < 13; i++) {
         for (unsigned c = 0; c < 4; c++) {
             t[i][c] = (WKind){ 0, -1 };     /* registers start at 0, oPos at (0, 0, 0, 1) */
             zt[i][c] = ZK_OTHER;
+            zs[i][c] = -1;
         }
     }
     for (unsigned s = 0; s < nslots && s < HLE_VSH_MAX_SLOTS; s++) {
@@ -503,21 +545,26 @@ bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u)
         /* both operations read before either writes */
         WKind wm[4], wi[4];
         uint8_t zm[4], zi[4];
+        int16_t sm[4], si[4];
         for (unsigned c = 0; c < 4; c++) {
             wm[c] = st.mac.opcode != NV2AOP_NOP ? wk_op(&st.mac, c, (const WKind (*)[4])t) : k_wmore;
             wi[c] = st.ilu.opcode != NV2AOP_NOP ? wk_op(&st.ilu, c, (const WKind (*)[4])t) : k_wmore;
             zm[c] = st.mac.opcode != NV2AOP_NOP ? zk_op(&st.mac, c, (const uint8_t (*)[4])zt) : ZK_OTHER;
             zi[c] = ZK_OTHER;               /* (the ILU's results: no viewport depth) */
+            sm[c] = st.mac.opcode != NV2AOP_NOP ? zs_op(&st.mac, c, (const int16_t (*)[4])zs) : -1;
+            si[c] = st.ilu.opcode != NV2AOP_NOP ? zs_op(&st.ilu, c, (const int16_t (*)[4])zs) : -1;
         }
         if (st.mac.opcode != NV2AOP_NOP) {
             use_op(&st.mac, u, &any);
             wk_write(&st.mac, wm, t);
             zk_write(&st.mac, zm, zt);
+            zs_write(&st.mac, sm, zs);
         }
         if (st.ilu.opcode != NV2AOP_NOP) {
             use_op(&st.ilu, u, &any);
             wk_write(&st.ilu, wi, t);
             zk_write(&st.ilu, zi, zt);
+            zs_write(&st.ilu, si, zs);
         }
         if (st.is_final) {
             break;
@@ -526,6 +573,7 @@ bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u)
     u->wpos = t[12][3].dp4;     /* R12 is oPos */
     u->wdep = t[12][3].dp4 >= 0 ? 0 : t[12][3].dep;
     u->zvp = zt[12][2] == ZK_C59;
+    u->zc = zs[12][2];
     return true;
 }
 

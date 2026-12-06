@@ -37,8 +37,8 @@ static void test_unlit(void)
     HT_CHECK(n > 0 && n == strlen(buf));
     dump("ffhw_unlit");
     /* object space through the composite, over w, plus the viewport offset */
-    HT_CHECK(strstr(buf, "vec4 sp = XF(pos, 0);") != NULL);
-    HT_CHECK(strstr(buf, "oPos = vec4(sp.xyz / sw + c[68].xyz, sw);") != NULL);
+    HT_CHECK(strstr(buf, "vec4 sp = XFN(pos, 0);") != NULL);
+    HT_CHECK(strstr(buf, "oPos = vec4((mulz(sp.xyzz, rcc4(sp.w)) + c[68].xyzz).xyz, sw);") != NULL);
     HT_CHECK(strstr(buf, "oD0 = v3;") != NULL);
     HT_CHECK(strstr(buf, "oT0 = v9;") != NULL);
     HT_CHECK(strstr(buf, "vec4 v1 = vcur[1];") != NULL);   /* the program head's */
@@ -64,7 +64,7 @@ static void test_lit_skinned(void)
     HT_CHECK(strstr(buf, "wi = wn;\n    tPos += XF(pos, 12) * wi;") != NULL);
     HT_CHECK(strstr(buf, "tN += XF(n4, 28).xyz * wi;") != NULL);
     HT_CHECK(strstr(buf, "tN = normalize(tN);") != NULL);
-    HT_CHECK(strstr(buf, "vec4 sp = XF(tPos, 0);") != NULL);   /* skinned: eye space */
+    HT_CHECK(strstr(buf, "vec4 sp = XFN(tPos, 0);") != NULL);   /* skinned: eye space */
     /* ambient from the diffuse register, scaled by the emission register */
     HT_CHECK(strstr(buf, "oD0 = vec4(v3.rgb * c[72].rgb + c[71].rgb, v3.a);") != NULL);
     HT_CHECK(strstr(buf, "/* light 0 */") && strstr(buf, "/* light 1 */") &&

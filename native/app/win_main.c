@@ -458,6 +458,13 @@ static void run_again(const char *extra, bool hold)
 {
     pause_core(true);    /* the picture held is the last one */
     nc_audio_set_paused(true);
+#ifdef XBASED_UWP
+    /* the Xbox: the console's splash screen, plain black (the manifest's),
+     * comes between the two runs whatever this one does; after it the
+     * screen stays black until the title's first frame, as a game started
+     * from the dashboard, not this run's picture back for a moment */
+    hold = false;
+#endif
     char hold_path[MAX_PATH + 32] = "";
     if (hold) {
         hold_picture(hold_path, sizeof(hold_path));

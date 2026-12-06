@@ -2242,9 +2242,7 @@ void scr_remap(void)
 
 /* ------------------------------------------------------------ online */
 
-#ifdef XBASED_UWP
 static enum UiStr g_edit_label;    /* the field the keyboard's panel types into */
-#endif
 
 static void text_field(List *l, enum UiStr label, const char *key, const char *def)
 {
@@ -2252,9 +2250,7 @@ static void text_field(List *l, enum UiStr label, const char *key, const char *d
     if (D.edit_key != key) {
         if (list_row(l, T(label), v ? v : def, NULL)) {
             dash_edit_begin(key, v ? v : def);
-#ifdef XBASED_UWP
             g_edit_label = label;
-#endif
         }
         return;
     }
@@ -2276,14 +2272,12 @@ void scr_online(void)
     const float W = ui_w(), H = ui_h();
     draw_header(T(S_ONLINE), NULL);
     D.editing_game = false;
-#ifdef XBASED_UWP
-    /* a field typed into: the keyboard's panel takes the input */
-    const bool was_editing = D.edit_key != NULL;
+    /* a field typed into with the on-screen keyboard: its panel takes the input */
+    const bool was_editing = D.edit_key != NULL && D.edit_osk;
     In osk = D.in;
     if (was_editing) {
         dash_text_take(&osk);
     }
-#endif
     List l;
     list_begin(&l, 74, 150, W - 148, 330, 58);
     static const char *nv[] = {"off", "nat", "kai", "lan"};
@@ -2327,8 +2321,7 @@ void scr_online(void)
     dash_help(help, HELP_NOW);
     dash_help_draw();
     (void)H;
-#ifdef XBASED_UWP
-    if (D.edit_key) {
+    if (D.edit_key && D.edit_osk) {
         if (!was_editing) {
             /* started this frame (the row chosen): the press isn't a key's */
             memset(&osk, 0, sizeof(osk));
@@ -2343,6 +2336,7 @@ void scr_online(void)
         dash_text_hints(&osk);
         return;
     }
+#ifdef XBASED_UWP
     D.typing = false;   /* (Esc on a keyboard left the field) */
 #endif
     if (D.in.back && !D.edit_key) {

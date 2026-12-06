@@ -12,6 +12,8 @@
 #include "native/app/ui/shortcut.h"
 #include "native/app/ui/sound.h"
 #include "native/app/ui/update.h"
+#include "native/app/win_session.h"
+#include "native/core/nc.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -36,6 +38,10 @@ static SDL_Window *g_win;
 /* the in-game menu's (dash_ingame): a game runs, its kernel the EEPROM's
  * writer till it ends; the settings meet the EEPROM back in the dashboard */
 static bool g_game_running;
+/* the dashboard's: a game of this data folder runs that isn't its own
+ * child (started on its own beside it, win_session.h): the gamepads the
+ * game's alone, no game started from here meanwhile */
+static bool g_game_elsewhere;
 static float g_help_under;  /* under the last list begun: where its help goes (dash_help_draw) */
 static void (*g_fs_hook)(void);
 
@@ -572,11 +578,57 @@ static bool pads_away(void)
     (void)g_front_hook;
     return false;
 #else
+    if (g_game_elsewhere) {
+        return true;
+    }
     if (!g_win || !cfg_bool(&D.global, "pad.bgignore", false)) {
         return false;
     }
     return g_front_hook ? !g_front_hook() : !(SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
 #endif
+}
+
+/* The clipboard's text for a one-line field (#603): its first line (empty
+ * ones before it skipped), its spaces as they are ("Big " put in a name),
+ * tabs and other control characters as spaces, as many whole characters as
+ * fit in cap */
+static void clip_line(char *out, size_t cap)
+{
+    out[0] = 0;
+    char *t = SDL_HasClipboardText() ? SDL_GetClipboardText() : NULL;
+    if (!t) {
+        return;
+    }
+    const char *s = t;
+    while (*s == '\r' || *s == '\n') {
+        s++;
+    }
+    size_t n = 0;
+    for (; *s && *s != '\r' && *s != '\n' && n + 1 < cap; s++) {
+        out[n++] = (unsigned char)*s < 0x20 || *s == 0x7F ? ' ' : *s;
+    }
+    if (*s && *s != '\r' && *s != '\n') {
+        /* cut: not inside a character */
+        while (n > 0 && ((unsigned char)s[0] & 0xC0) == 0x80) {
+            s--;
+            n--;
+        }
+    }
+    out[n] = 0;
+    SDL_free(t);
+}
+
+/* The pointer where it was last taken as moved (the screen's): a window
+ * shown, raised or placed under a pointer at rest sent moves of its own
+ * (a dashboard back in front after a game, the selection gone to the row
+ * under the pointer, A opening Settings for Games) */
+static float g_ptr_gx, g_ptr_gy;
+static bool g_ptr_known;
+
+static void pointer_rest(void)
+{
+    SDL_GetGlobalMouseState(&g_ptr_gx, &g_ptr_gy);
+    g_ptr_known = true;
 }
 
 static void poll_input(void)
@@ -602,13 +654,33 @@ static void poll_input(void)
         g_pump_hook();  /* the session frame's mouse, as this window's events (win_main.c) */
     }
     SDL_Event e;
-    while (SDL_PollEvent(&e)) {
+    for (;;) {
+        /* one key and one text a frame: a second waits in the queue for the
+         * next frame (two letters typed in one frame kept the last only,
+         * "abcd" typed fast came in as "bd"); Ctrl, Shift, Alt and the
+         * Windows key don't count, the key they go with comes now (on
+         * Windows they're read as held when it's taken) */
+        SDL_Event nx;
+        const bool took = (in->key && !(in->key >= SDLK_LCTRL && in->key <= SDLK_RGUI)) || in->text;
+        if (took && SDL_PeepEvents(&nx, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1 &&
+            (nx.type == SDL_EVENT_KEY_DOWN || (nx.type == SDL_EVENT_TEXT_INPUT && in->text))) {
+            break;
+        }
+        if (!SDL_PollEvent(&e)) {
+            break;
+        }
         switch (e.type) {
         case SDL_EVENT_QUIT:
             D.quit = true;
             break;
+        case SDL_EVENT_WINDOW_MOUSE_ENTER:
+        case SDL_EVENT_WINDOW_SHOWN:
+        case SDL_EVENT_WINDOW_MOVED:
+            pointer_rest();     /* (the pointer where it is now: no move yet) */
+            break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
         case SDL_EVENT_WINDOW_FOCUS_LOST:
+            pointer_rest();
             /* Alt+Tab's Alt let go elsewhere: not taken as still held (#276) */
             SDL_SetModState(SDL_GetModState() & ~(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI));
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && pads_away()) {
@@ -645,6 +717,15 @@ static void poll_input(void)
                                      ((in->mod & SDL_KMOD_SHIFT) ? 4 : 0);
                 const uint8_t need = g_ig_map.hk_mod[IM_HK_MENU];
                 in->menu |= (held & 3) == (need & 3) && (!(need & 4) || (held & 4));
+            }
+            if (D.typing && (((e.key.mod & SDL_KMOD_CTRL) && k == SDLK_V) ||
+                             ((e.key.mod & SDL_KMOD_SHIFT) && k == SDLK_INSERT))) {
+                /* a paste: the clipboard's text typed into the field (#603) */
+                static char pasted[256];
+                clip_line(pasted, sizeof(pasted));
+                in->text = pasted[0] ? pasted : NULL;
+                in->key = 0;
+                break;
             }
             if (D.typing && ((k >= SDLK_A && k <= SDLK_Z) || (k >= SDLK_0 && k <= SDLK_9) || k == SDLK_SPACE ||
                              k == SDLK_BACKSPACE || k == SDLK_DELETE || k == SDLK_TAB)) {
@@ -702,11 +783,19 @@ static void poll_input(void)
             /* a real move, not the window appearing under the pointer: 2 pixels
              * in all, events added up (a mouse that reports often sends 1-pixel
              * steps, and judged one at a time a slow move never counted: the
-             * highlight stayed on the key it had left, #147) */
+             * highlight stayed on the key it had left, #147), and the pointer
+             * itself 2 pixels away on the screen from where it rested */
             static float s_moved;
             s_moved += fabsf(e.motion.xrel) + fabsf(e.motion.yrel);
-            if (s_moved >= 2) {
+            float gx = 0, gy = 0;
+            SDL_GetGlobalMouseState(&gx, &gy);
+            if (!g_ptr_known) {
+                pointer_rest();
+            }
+            if (s_moved >= 2 && fabsf(gx - g_ptr_gx) + fabsf(gy - g_ptr_gy) >= 2) {
                 s_moved = 0;
+                g_ptr_gx = gx;
+                g_ptr_gy = gy;
                 in->moved = true;
                 in->pad = false;
                 cursor(true);
@@ -2112,8 +2201,26 @@ static void go_spawn(void)
         snprintf(e, sizeof(e), "The game couldn't start (error %lu)", GetLastError());
         dash_toast(e);
 #else
+    /* the game with this process's environment as it is now (setenv's
+     * above, unsetenv's at the start): SDL_CreateProcess on its own passes
+     * SDL's copy taken as SDL started. Without XBASED_DASH_PID the game's
+     * Quit to dashboard started another dashboard while this one came back
+     * too, both reading the pads (a game started over another, the
+     * settings one changed written over by the other's as it closed, #590,
+     * #601), and a dashboard so started passed its XBASED_READY_FD on: each
+     * game wrote to and closed whatever file had that number. */
     const char *args[4] = {D.exe, g_go.path, g_go.has_extra ? g_go.extra : NULL, NULL};
-    g_child = SDL_CreateProcess(args, false);
+    SDL_Environment *env = SDL_CreateEnvironment(true);
+    const SDL_PropertiesID pr = SDL_CreateProperties();
+    SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    if (env) {
+        SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
+    }
+    g_child = SDL_CreateProcessWithProperties(pr);
+    SDL_DestroyProperties(pr);
+    if (env) {
+        SDL_DestroyEnvironment(env);
+    }
     if (g_child) {
         g_go.t_start = SDL_GetTicks();
     } else {
@@ -2221,6 +2328,10 @@ void dash_open_xbox_dashboard(void)
     if (g_go.on || child_running()) {
         return;
     }
+    if (g_game_elsewhere) {
+        dash_toast(T(S_GAME_RUNNING));
+        return;
+    }
     if (!dash_xbox_dashboard_installed()) {
         dash_toast(T(S_NO_XBOX_DASH));
         return;
@@ -2244,6 +2355,10 @@ void dash_open_xbox_dashboard(void)
 void launch_game(LibGame *g, const char *extra)
 {
     if (g_go.on || child_running()) {
+        return;
+    }
+    if (g_game_elsewhere) {
+        dash_toast(T(S_GAME_RUNNING));
         return;
     }
     dash_save_cfg();
@@ -2338,6 +2453,24 @@ static bool child_running(void)
     return g_child != NULL;
 }
 
+/* a game over (this one's or one started on its own): what it may have
+ * changed read again */
+static void come_back(void)
+{
+    cfg_load(&D.global, D.global.path);     /* the game may have changed settings */
+    cfg_migrate(&D.global);
+    cfg_shaders_migrate(&D.global);
+    if (D.cur && D.game.path[0]) {
+        /* and its own (the in-game menu's Game settings): the ones read
+         * before it ran went back over them as it was played again (#210) */
+        cfg_load(&D.game, D.game.path);
+        cfg_migrate(&D.game);
+        cfg_shaders_migrate(&D.game);
+    }
+    cc_sync(&D.global);                     /* ... or its EEPROM (a title's own options) */
+    g_auto_off = -1;    /* the scripted commands meanwhile were the game's */
+}
+
 static void wait_child(void)
 {
     int code = 0;
@@ -2393,18 +2526,7 @@ static void wait_child(void)
     SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "1");
     SDL_RaiseWindow(g_win);
     SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "0");
-    cfg_load(&D.global, D.global.path);     /* the game may have changed settings */
-    cfg_migrate(&D.global);
-    cfg_shaders_migrate(&D.global);
-    if (D.cur && D.game.path[0]) {
-        /* and its own (the in-game menu's Game settings): the ones read
-         * before it ran went back over them as it was played again (#210) */
-        cfg_load(&D.game, D.game.path);
-        cfg_migrate(&D.game);
-        cfg_shaders_migrate(&D.game);
-    }
-    cc_sync(&D.global);                     /* ... or its EEPROM (a title's own options) */
-    g_auto_off = -1;    /* the scripted commands meanwhile were the game's */
+    come_back();
     if (code == DASH_EXIT_CLOSE) {
         D.quit = true;  /* the game's Quit xbased: the dashboard goes with it (#502) */
     }
@@ -3214,12 +3336,20 @@ void dash_edit_begin(const char *key, const char *text)
     D.edit_sx = 0;
     D.edit_t = ui_time();
     D.typing = true;    /* a keyboard's letters type (not the keys' moves) */
+    /* the on-screen keyboard: the Xbox's for all, the PC's when a gamepad
+     * opened the field (a keyboard's or a mouse's: typed in place) */
+#ifdef XBASED_UWP
+    D.edit_osk = true;
+#else
+    D.edit_osk = D.in.pad;
+#endif
     SDL_StartTextInput(SDL_GetKeyboardFocus());
 }
 
 void dash_edit_end(void)
 {
     D.edit_key = NULL;
+    D.edit_osk = false;
     D.typing = false;
     SDL_StopTextInput(SDL_GetKeyboardFocus());
 }
@@ -3256,9 +3386,17 @@ static void edit_cur_fix(bool touched)
 void dash_edit_type(const char *s)
 {
     edit_cur_fix(true);
-    const size_t n = strlen(D.edit_tmp), k = strlen(s);
+    const size_t n = strlen(D.edit_tmp);
+    size_t k = strlen(s);
     if (n + k >= sizeof(D.edit_tmp)) {
-        return;
+        /* (a paste longer than the room left: the whole characters that fit) */
+        k = sizeof(D.edit_tmp) - 1 - n;
+        while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) {
+            k--;
+        }
+        if (!k) {
+            return;
+        }
     }
     memmove(D.edit_tmp + D.edit_cur + k, D.edit_tmp + D.edit_cur, n - D.edit_cur + 1);
     memcpy(D.edit_tmp + D.edit_cur, s, k);
@@ -3293,6 +3431,17 @@ void dash_edit_keys(void)
     }
     const bool word = (D.in.mod & SDL_KMOD_CTRL) != 0;
     edit_cur_fix(D.in.key != 0);
+    if (word && (D.in.key == SDLK_C || D.in.key == SDLK_INSERT || D.in.key == SDLK_X)) {
+        /* the field's text to the clipboard, Ctrl+X taking it out (#603;
+         * Ctrl+V's paste comes as typed text, poll_input) */
+        SDL_SetClipboardText(b);
+        if (D.in.key == SDLK_X) {
+            b[0] = 0;
+            D.edit_cur = 0;
+        }
+        D.in.x = false;
+        return;
+    }
     const size_t n = strlen(b);
     switch (D.in.key) {
     case SDLK_BACKSPACE:
@@ -3445,14 +3594,12 @@ static void scr_game(void)
     LibGame *g = D.cur;
     const float W = ui_w(), H = ui_h();
     draw_header(g->g.title, NULL);
-#ifdef XBASED_UWP
-    /* its name typed into: the keyboard's panel takes the input */
-    const bool was_editing = D.edit_key != NULL;
+    /* its name typed into with the on-screen keyboard: its panel takes the input */
+    const bool was_editing = D.edit_key != NULL && D.edit_osk;
     In osk = D.in;
     if (was_editing) {
         dash_text_take(&osk);
     }
-#endif
     const float ch = H - 300, cw = ch * 0.7f;
     draw_card(g, 70, 150, cw, ch, false, ease(D.anim * 4));
     /* the facts under the cover */
@@ -3564,8 +3711,7 @@ static void scr_game(void)
     if (fs) {
         ui_text(W - 60, lib_scanning() ? 116 : 84, fs, 18, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT);
     }
-#ifdef XBASED_UWP
-    if (D.edit_key) {
+    if (D.edit_key && D.edit_osk) {
         if (!was_editing) {
             /* started this frame (the row chosen): the press isn't a key's */
             memset(&osk, 0, sizeof(osk));
@@ -3580,7 +3726,6 @@ static void scr_game(void)
         dash_text_hints(&osk);
         return;
     }
-#endif
     if (D.in.back) {
         dash_pop();
     }
@@ -3876,6 +4021,7 @@ int dash_run(SDL_Window *win, const char *exe)
     cc_sync(&D.global);     /* the EEPROM changed by hand or by a title meanwhile */
     dash_soundtracks_sync();    /* songs added to the soundtracks' folder meanwhile */
     upd_cleanup();
+    sc_repair();        /* the games' desktop shortcuts made before, never xbased's own (#600) */
     if (cfg_bool(&D.global, "update.check", true)) {
         upd_check_start(XBASED_VERSION);
     }
@@ -3930,17 +4076,39 @@ int dash_run(SDL_Window *win, const char *exe)
                 SDL_HideWindow(g_win);
                 g_hide_at = 0;
             }
+            xs_raise_taken();   /* (asked meanwhile: it comes back with its game's end) */
+            g_game_elsewhere = false;
             wait_child();
             SDL_Delay(50);
             continue;
         }
+#ifndef XBASED_UWP
+        static double session_at;
+        if (ui_time() >= session_at) {
+            /* a few times a second: a game of this folder started on its
+             * own (win_session.h) */
+            session_at = ui_time() + 0.25;
+            const bool elsewhere = xs_game_running();
+            if (elsewhere != g_game_elsewhere) {
+                nc_log("xbased-dash", elsewhere ? "a game started on its own runs: the gamepads the game's alone"
+                                                : "the game started on its own is over");
+                g_game_elsewhere = elsewhere;
+                if (!elsewhere) {
+                    dash_mu_sync();     /* what it saved on the unit, out to its image */
+                    come_back();        /* its settings, its EEPROM */
+                }
+            }
+        }
+#endif
         if (was_child || ui_time() >= pads_at) {
             pads_sync();        /* (a game ended, or once a second) */
             was_child = false;
             pads_at = ui_time() + 1.0;
         }
         poll_input();
-        auto_poll();
+        if (!g_game_elsewhere) {
+            auto_poll();        /* (the scripted commands meanwhile are the game's, come_back) */
+        }
         dash_take_folder();
         lib_poll();
         update_poll();
@@ -4126,8 +4294,30 @@ int dash_run(SDL_Window *win, const char *exe)
             lib_scan(fv, fn);
         }
         last_sig = sig;
+#ifndef XBASED_UWP
+        /* an ask to come to the front (win_session.h), a few times a second:
+         * last, so a dashboard quitting leaves it to the one that asked,
+         * which takes its place */
+        static double raise_at;
+        if (!D.quit && ui_time() >= raise_at) {
+            raise_at = ui_time() + 0.25;
+            if (xs_raise_taken()) {
+                nc_log("xbased-dash", "asked to come to the front");
+                SDL_ShowWindow(g_win);
+                if (SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED) {
+                    SDL_RestoreWindow(g_win);
+                }
+                SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "1");
+                SDL_RaiseWindow(g_win);
+                SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "0");
+            }
+        }
+#endif
     }
     dash_save_cfg();
+#ifndef XBASED_UWP
+    xs_dash_drop();     /* (the settings written: another opened now the dashboard at once) */
+#endif
 #ifdef XBASED_UWP
     dash_save_wait();
 #endif

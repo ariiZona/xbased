@@ -1378,7 +1378,16 @@ void lib_set_name(LibGame *g, const char *name)
     SDL_LockMutex(L.mu);
     Custom *c = custom_get(g, true);
     if (c) {
-        snprintf(c->name, sizeof(c->name), "%s", name ? name : "");
+        /* as many whole characters as the name holds (a long one pasted, #603) */
+        size_t k = name ? strlen(name) : 0;
+        if (k >= sizeof(c->name)) {
+            k = sizeof(c->name) - 1;
+            while (k > 0 && ((unsigned char)name[k] & 0xC0) == 0x80) {
+                k--;
+            }
+        }
+        memcpy(c->name, name ? name : "", k);
+        c->name[k] = 0;
         for (int i = 0; i < L.n; i++) {
             LibGame *e = L.games[i];
             if (e != g && !same_game(e, g)) {

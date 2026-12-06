@@ -10,6 +10,7 @@ set(NC_APP_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/app/win_devctl.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/win_aslr.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/win_frame.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/win_session.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/present.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/presets.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/soundtracks.c"
@@ -62,7 +63,7 @@ endif()
 set_target_properties(xbased PROPERTIES OUTPUT_NAME xbased)
 # xbased's version, set here alone: the app's (xbased_version.h, from
 # app/version.h.in) and the executable's version information (xbased.rc)
-set(XBASED_VERSION 1.2.33)
+set(XBASED_VERSION 1.2.34)
 string(REPLACE "." "," XBASED_VERSION_RC "${XBASED_VERSION}")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/app/version.h.in" "${CMAKE_CURRENT_BINARY_DIR}/gen/xbased_version.h" @ONLY)
 if(XBASED_UWP)

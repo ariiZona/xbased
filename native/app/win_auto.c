@@ -2,6 +2,7 @@
  * xbased (xbased for PC) — scripted input and pictures (win_auto.h).
  */
 #include "native/app/win_auto.h"
+#include "native/app/win_session.h"
 #include "native/core/nc.h"
 #include "native/cpu/cpu.h"
 #include "hw/xbox/hle/vk/swapchain.h"
@@ -151,6 +152,8 @@ static void act(const char *a, const char *label)
     }
     if (!_stricmp(a, "quit")) {
         nc_log("xbased-auto", "%.1f s: quit", now_s() - g_auto.t0);
+        xs_wl_settle();
+        fflush(NULL);
         _exit(0);
     }
     char name[48];

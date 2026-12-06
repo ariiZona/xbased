@@ -78,6 +78,7 @@ typedef struct Dash {
     float edit_sx;              /* the text's start in its field (scrolled to the caret) */
     double edit_t;              /* the last key typed: the caret shown steady after it */
     bool typing;                /* a text field takes the letters: they don't move or press */
+    bool edit_osk;              /* the field typed into with the on-screen keyboard (dash_text_panel) */
 } Dash;
 
 extern Dash D;
@@ -226,17 +227,17 @@ bool dash_edit_row(List *l, const char *label);
 /* D.edit_tmp drawn from x, w wide, at ty, with its caret (scrolled to it;
  * right: kept at the right while it fits) */
 void dash_edit_draw(float x, float w, float ty, float size, bool right);
-#ifdef XBASED_UWP
-/* The Xbox's text fields (an address, a game's name): no keyboard comes up
- * there for a gamepad, so one on the screen, in a panel over it. While a
- * field is edited its screen takes the input first (dash_text_take: D.in
- * into *in, its presses gone from D.in, typed text kept), then after its
- * list draws the panel with it: true when it's done (Done, B, Enter), the
- * text in buf (cap) kept. Its hints are the screen's to draw (the keys'). */
+/* The text fields' on-screen keyboard (an address, a game's name), in a
+ * panel over the screen: the Xbox's always (no keyboard comes up there for
+ * a gamepad), the PC's for a field opened with a gamepad (D.edit_osk), as
+ * the console's. While a field is edited its screen takes the input first
+ * (dash_text_take: D.in into *in, its presses gone from D.in, typed text
+ * kept), then after its list draws the panel with it: true when it's done
+ * (Done, B, Enter), the text in buf (cap) kept. Its hints are the screen's
+ * to draw (the keys'). */
 void dash_text_take(In *in);
 bool dash_text_panel(const In *in, const char *label);     /* (D.edit_tmp's) */
 void dash_text_hints(const In *in);
-#endif
 /* The cover picker (dash_cover.c): box art to choose for g, by its name or
  * a search, or a picture file of the user's (dash_cover_from_file, dash.c's
  * file dialog, once the picker is closed). */

@@ -8,6 +8,7 @@
 #define NATIVE_APP_UI_CONFIG_H
 
 #include <stdbool.h>
+#include <stdio.h>
 
 #define CFG_MAX 256
 
@@ -21,6 +22,11 @@ typedef struct Config {
 } Config;
 
 void cfg_load(Config *c, const char *path);
+/* A settings file opened to be read ("rb"). On Windows one another process
+ * is putting in place (its cfg_save) refuses to open for that moment: tried
+ * again, not taken as missing (missing, the defaults were read, and saved
+ * over the user's settings later, #601). */
+FILE *cfg_open(const char *path);
 bool cfg_save(const Config *c);
 /* The file written by something else (a text editor, a game) since this
  * process last read or wrote it. */

@@ -342,9 +342,17 @@ static const char *const k_rows[4] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL'", 
 
 void dash_text_type(char *buf, size_t cap, const char *s)
 {
-    if (strlen(buf) + strlen(s) < cap) {
-        strcat(buf, s);
+    const size_t n = strlen(buf);
+    size_t k = strlen(s);
+    if (n + k >= cap) {
+        /* (a paste longer than the room left: the whole characters that fit) */
+        k = n + 1 < cap ? cap - 1 - n : 0;
+        while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) {
+            k--;
+        }
     }
+    memcpy(buf + n, s, k);
+    buf[n + k] = 0;
 }
 
 void dash_text_rub_out(char *buf)
@@ -447,7 +455,6 @@ bool dash_osk(float x, float y, float ks, const In *in, char *buf, size_t cap)
     return pressed == 42;
 }
 
-#ifdef XBASED_UWP
 /* the text fields' keyboard (dash_int.h): lower case, Shift for upper, an
  * address's dot and colon; the bottom row Shift, Space, Delete and Done */
 static const char *const k_low[4] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.:"};
@@ -510,11 +517,18 @@ bool dash_text_panel(const In *in, const char *label)
     dash_edit_draw(bx + 14, kw - 28, by + 12, 24, false);
     const char *const *rows = K.shift ? k_up : k_low;
     const float ky0 = by + bh + 22;
+    bool clicked = false;   /* the PC's mouse: a key clicked, pressed as A presses the selected one */
     for (int r = 0; r < 5; r++) {
         const int nk = r < 4 ? 10 : 4;
         for (int c = 0; c < nk; c++) {
             const int col = r < 4 ? c : k_tw_at[c], wn = r < 4 ? 1 : k_tw_n[c];
             const float kx = bx + col * (ks + gap), ky = ky0 + r * (ks + gap), kwid = wn * ks + (wn - 1) * gap;
+            const bool over = in->mx >= kx && in->mx < kx + kwid && in->my >= ky && in->my < ky + ks;
+            if (over && (in->moved || in->click)) {
+                K.ky = r;
+                K.kx = col;
+                clicked |= in->click;
+            }
             const bool sel = K.ky == r && (r < 4 ? K.kx == c : tw_of(K.kx) == c);
             const bool lit = r == 4 && c == 0 && K.shift;
             ui_round(kx, ky, kwid, ks, 8, sel ? ui_alpha(UI_GREEN, 0.9f) : lit ? (UiColor){0x24, 0x56, 0x10, 0xF0}
@@ -531,7 +545,7 @@ bool dash_text_panel(const In *in, const char *label)
         }
     }
     /* A presses the selected key; X deletes, Y a space, LB Shift; B, Enter or Done ends it */
-    if (in->ok && in->key != SDLK_RETURN && in->key != SDLK_KP_ENTER) {
+    if (clicked || (in->ok && in->key != SDLK_RETURN && in->key != SDLK_KP_ENTER)) {
         if (K.ky < 4) {
             const char s[2] = {rows[K.ky][K.kx], 0};
             dash_edit_type(s);
@@ -568,7 +582,6 @@ void dash_text_hints(const In *in)
         draw_hints(T(S_KB_DONE), NULL, T(S_DELETE), NULL);  /* Enter, Del: the letters are typed */
     }
 }
-#endif
 
 void dash_find_open(bool typing)
 {

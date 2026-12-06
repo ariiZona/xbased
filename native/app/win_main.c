@@ -40,6 +40,7 @@
 #include "native/core/nbd_image.h"
 #include "native/core/fold_image.h"
 #include "native/app/win_frame.h"
+#include "native/app/win_session.h"
 #ifndef _WIN32
 #include <poll.h>
 #include <signal.h>
@@ -153,7 +154,7 @@ static void read_ini(void)
             cfg_save(&c);
         }
     }
-    FILE *f = fopen(path, "r");
+    FILE *f = cfg_open(path);
     if (!f) {
         return;
     }
@@ -409,6 +410,14 @@ static bool g_uwp_closed;
 static SDL_Window *g_dash_win;  /* the dashboard's window, a game after it in this process */
 #endif
 
+#ifndef _WIN32
+static void on_hangup(int sig)
+{
+    (void)sig;
+    raise(SIGTERM);     /* (SDL's: a quit event at its next look) */
+}
+#endif
+
 static _Noreturn void exit_now(int code)
 {
     saves_finish();         /* a savestate being written: whole first */
@@ -427,8 +436,9 @@ static _Noreturn void exit_now(int code)
 #endif
     const bool closing = g_frame && !(code & 0x40000000) && !g_frame_keep;
     if (closing) {
-        nc_frame_close(g_frame, g_hand_to);    /* the session's end: the frame hands the screen back to the dashboard */
+        nc_frame_close(g_frame, g_hand_to, code);    /* the session's end: the frame hands the screen back to the dashboard */
     }
+    xs_wl_settle();
     fflush(NULL);
 #ifdef _WIN32
     if (!closing) {
@@ -537,7 +547,10 @@ static void run_again(const char *extra, bool hold)
         SetWindowPos((HWND)g_nw.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     PROCESS_INFORMATION pi;
-    if (xb_spawn(exe, cmd, g_exe_dir, &pi)) {
+    void *claim = xs_pass_on();     /* the game's claim on to the next run (win_session.h) */
+    const bool spawned = xb_spawn_inherit(exe, cmd, g_exe_dir, &pi, claim);
+    xs_pass_done();
+    if (spawned) {
         CloseHandle(pi.hThread);
         wait_next_run(ev, pi.hProcess);
         CloseHandle(pi.hProcess);
@@ -586,6 +599,8 @@ static void run_again(const char *extra, bool hold)
             const pid_t pid = fork();
             if (pid == 0) {
                 close(rp[0]);
+                xs_pass_on();   /* the game's claim, on to the next run (win_session.h) */
+                nc_frame_pass_on();
                 execv(exe, argv);
                 _exit(127);
             }
@@ -600,6 +615,9 @@ static void run_again(const char *extra, bool hold)
             close(rp[0]);
         }
     }
+    xs_wl_settle();     /* (exec drops the connection as an exit does) */
+    xs_pass_on();
+    nc_frame_pass_on();
     execv(exe, argv);
 #endif
     exit_now(0);
@@ -1859,6 +1877,13 @@ static bool dash_waiting(void)
     if (!pid) {
         return false;
     }
+    /* the data folder's dashboard (win_session.h): its process that one, not
+     * another's that got its number after it ended */
+    const long d = xs_dash_pid();
+    if (d >= 0) {
+        return d == (long)pid;
+    }
+    /* (its number not written yet, or no locks here: as before) */
 #ifdef _WIN32
     HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
     if (!h) {
@@ -1898,10 +1923,13 @@ static BOOL CALLBACK win_of(HWND h, LPARAM p)
  * and the keyboard (#404). */
 static void start_dashboard(void)
 {
-    /* the session's own, which the dashboard's games make again */
+    /* the session's own, which the dashboard's games make again (the
+     * native base from this game's hard disk: kept, a hard disk chosen in
+     * that dashboard left the games' shader caches on the old one's) */
     static const char *const k_session[] = {"XBASED_FRAME_HWND", "XBASED_FRAME_TOKEN", "XBASED_FRAME_XID",
                                             "XBASED_DESKTOP_HZ", "XBASED_ASLR_RUN",   "XBASED_HOLD",
-                                            "XBASED_RECT",       "XBASED_PAUSED_FILE"};
+                                            "XBASED_RECT",       "XBASED_PAUSED_FILE", "XBASED_NATIVE_BASE",
+                                            "XBASED_FRAME_LIFE"};
     for (unsigned i = 0; i < sizeof(k_session) / sizeof(k_session[0]); i++) {
 #ifdef _WIN32
         SetEnvironmentVariableA(k_session[i], NULL);
@@ -1995,7 +2023,16 @@ static void quit_to_dash(SDL_Window *win, bool asked)
      * window */
     nc_log("xbased-app", "quit to the dashboard");
     if (asked && !dash_waiting()) {
-        start_dashboard();
+        /* a dashboard of this data folder there already (the game started
+         * on its own beside it): that one to the front, never a second
+         * (win_session.h) */
+        const long d = xs_dash_pid();
+        if (d > 0 || d == -1) {
+            nc_log("xbased-app", "the dashboard running (%ld) asked to come to the front", d);
+            xs_raise_ask(d);
+        } else {
+            start_dashboard();
+        }
     }
     if (!g_frame) {
         give_foreground(true);  /* else the frame hands it back (exit_now) */
@@ -2154,6 +2191,17 @@ static void state_request_poll(void)
 /* xbased.log beside the executable: a run the process started again (a
  * title's relaunch, a state loaded) goes on in the same log. */
 
+/* The log emptied for a new session, then always written at its end: a
+ * dashboard and the game beside it (or after it) share the file, and each
+ * writing at its own place in it wrote over the other's lines. */
+static void log_empty(const char *path, bool again)
+{
+    FILE *t = again ? NULL : fopen(path, "w");
+    if (t) {
+        fclose(t);
+    }
+}
+
 static void log_setup(bool console, bool again)
 {
     char path[MAX_PATH + 16];
@@ -2163,18 +2211,21 @@ static void log_setup(bool console, bool again)
         freopen("CONOUT$", "w", stdout);
         freopen("CONOUT$", "w", stderr);
     } else {
-        freopen(path, again ? "a" : "w", stderr);
+        log_empty(path, again);
+        freopen(path, "a", stderr);
     }
 #elif defined(XBASED_UWP)
     (void)console;
-    FILE *f = fopen(path, again ? "a" : "w");
+    log_empty(path, again);
+    FILE *f = fopen(path, "a");
     if (f) {
         setvbuf(f, NULL, _IONBF, 0);
         nc_log_set_file(f);
     }
 #else
     (void)console;
-    freopen(path, again ? "a" : "w", stderr);
+    log_empty(path, again);
+    freopen(path, "a", stderr);
 #endif
     setvbuf(stderr, NULL, _IONBF, 0);
 }
@@ -2585,6 +2636,22 @@ int main(int argc, char *argv[])
             }
         }
     }
+    bool log_kept = false;  /* a dashboard opened beside a game playing: the game's log stays */
+#ifndef XBASED_UWP
+    {
+        /* one dashboard and one game at a time a data folder (#590,
+         * win_session.h): before the log (the one playing's left as it is)
+         * and the frame's window */
+        const bool dash_only = !opt_flag("dash") && !opt_flag("pick") && (!disc || !strcmp(disc, "none"));
+        if (dash_only ? !xs_dash_claim() : !xs_game_claim()) {
+            if (!dash_only) {
+                nc_log("xbased-app", "a game of this data folder runs already: this one goes");
+            }
+            return 0;
+        }
+        log_kept = dash_only && xs_game_running();
+    }
+#endif
     if (disc && strcmp(disc, "none")) {
         nc_vm_reserve_early();      /* the guest's addresses before SDL and the window's hooks (#321) */
     }
@@ -2601,12 +2668,15 @@ int main(int argc, char *argv[])
         const char *fr = opt_value("fsrate");
         if (disc && strcmp(disc, "none") && !opt_flag("pick") && (!fv || strcmp(fv, "0"))) {
             nc_frame_fork(want_fullscreen(), fr && !strcmp(fr, "60"));
+            nc_frame_watch();
         }
     }
 #endif
-    log_setup(opt_flag("console"), again);
+    log_setup(opt_flag("console"), again || log_kept);
     if (again) {
         nc_log("xbased-app", "---- started again (%s)", opt_flag("relaunch") ? "the title's relaunch" : "a state loaded");
+    } else if (log_kept) {
+        nc_log("xbased-app", "---- the dashboard, opened beside the game playing");
     }
     nc_log("xbased-app", "xbased " XBASED_VERSION " (an original Xbox emulator by crazyriddler), " NC_PLATFORM_NAME);
     nc_win_mods_cleanup(g_exe_dir);     /* what an update took away (win_mods.h) */
@@ -2633,6 +2703,17 @@ int main(int argc, char *argv[])
         fatal_box("xbased", SDL_GetError());
         return 1;
     }
+#ifndef _WIN32
+    {
+        /* a hangup (the terminal xbased was started from, closed) taken as
+         * SDL takes SIGTERM: a quit, the windows taken down first
+         * (xs_wl_settle), not an end in the middle of things */
+        struct sigaction hup;
+        if (sigaction(SIGHUP, NULL, &hup) == 0 && hup.sa_handler == SIG_DFL) {
+            signal(SIGHUP, on_hangup);
+        }
+    }
+#endif
 #ifdef XBASED_UWP
     /* the app's activation comes as an event: SDL activates its CoreWindow
      * (the console's splash screen goes) only as events are taken. Taken
@@ -2697,6 +2778,8 @@ int main(int argc, char *argv[])
                 TerminateProcess(GetCurrentProcess(), (UINT)r);
             }
 #else
+            xs_dash_drop();
+            xs_wl_settle();
             SDL_DestroyWindow(dw);
             SDL_Quit();
             return r;

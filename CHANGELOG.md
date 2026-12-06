@@ -1,5 +1,48 @@
 # xbased changelog
 
+## 1.2.34 (2026-12)
+
+### New
+- The on-screen keyboard on PC too. A text field opened with a
+  controller, such as a game's name or an Online address, brings up the
+  same keyboard as on the Xbox. With the keyboard or the mouse it's typed
+  into in place, as before.
+- Copy, cut and paste in the rename and search fields (#603). Ctrl+V or
+  Shift+Insert pastes, Ctrl+C or Ctrl+Insert copies and Ctrl+X cuts.
+
+### Fixes
+- On Linux, quitting a game to the dashboard left a second dashboard
+  running beside the first (#590). Both listened to the controller, so
+  games started over games, the app came back after being closed and the
+  Xbox dashboard from Settings went round in a loop. The game didn't know
+  a dashboard was waiting for it, because it was started with the
+  environment xbased had when it opened.
+- One dashboard and one game at a time for each data folder, on Windows
+  and Linux (#590). Opening xbased again brings the open dashboard to the
+  front, and a second game opened while one plays, or while it restarts
+  from its menu, doesn't start. A game started from a shortcut beside an
+  open dashboard has the controller to itself, and its Quit to dashboard
+  goes back to that dashboard. Opening xbased right after quitting it
+  opens it, even while the one before is still closing.
+- Settings were lost now and then (#601). Two processes saving
+  xbased.ini at the same moment could delete it, and the next start came
+  up with the defaults. Each process now writes its own copy and puts it
+  in place in one step.
+- Typing fast in a text field could drop letters, as only the last key of
+  each frame counted.
+- On Windows, every xbased window could take the icon and name of a
+  game's desktop shortcut on the taskbar (#600). Windows took that
+  shortcut for xbased's own. Game shortcuts are now made so it doesn't,
+  and the ones made before are mended when the dashboard opens.
+- The dashboard's selection could jump when its window came up under a
+  mouse pointer at rest, so a button pressed then did something else.
+- On Linux with GNOME on Ubuntu 24.04, quitting xbased or restarting a
+  game could crash the desktop and end the whole session. The compositor
+  crashed when a window went away before it had read that. xbased now
+  takes its windows down and waits for the compositor first.
+- On Linux, closing the terminal xbased was started from now quits it
+  properly.
+
 ## 1.2.33 (2026-12)
 
 ### Fixes

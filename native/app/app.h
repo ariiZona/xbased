@@ -24,6 +24,7 @@ void nc_present_set_aspect(int mode);
 /* The console is set to widescreen: auto shows a 4:3-sized frame as 16:9
  * (a widescreen title renders anamorphic into it). */
 void nc_present_set_widescreen(bool on);
+void nc_present_set_widescreen_patch(bool on);
 /* Overscan as a TV's: pct percent of the frame hidden past the screen's
  * edges (a CRT hid some 5-10%: 90% was the classic action-safe area), the
  * frame grown about its middle to do it; pct < 0 underscan, the frame

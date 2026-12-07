@@ -309,6 +309,10 @@ typedef struct HleCmdDraw {
                                    against one HLE could not prepare */
     uint32_t tex_lin;           /* bit s: the stage's format is linear, sampled by texel
                                    coordinates (whatever the layout of a target there) */
+    uint32_t tex_zcol;          /* bit s: a linear D24S8 stage over a 32-bit colour
+                                   target's memory: the target's image, its texels the
+                                   depth words' bytes (as A8R8G8B8: the depth A, R, G
+                                   from high to low, the stencil B) */
     uint32_t tex_ord;           /* bits 2s..2s+1: the stage's 32-bit byte order where it
                                    samples an A8R8G8B8 target of another, or its 8-bit
                                    format over an 8-bit target (HLE_DRAW_ORD_*) */

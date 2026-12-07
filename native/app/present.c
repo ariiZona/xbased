@@ -19,6 +19,7 @@
 
 static int g_aspect = NC_ASPECT_AUTO;
 static bool g_widescreen;
+static bool g_ws_patch;     /* a widescreen patch on: auto's SD frames 16:9 (#532) */
 static int g_overscan;          /* percent: > 0 the edges cut off, < 0 a border */
 static int g_crop_h, g_crop_v;  /* console pixels off each side, off the top and bottom */
 static bool g_fxaa;
@@ -90,6 +91,11 @@ void nc_present_set_aspect(int mode)
 void nc_present_set_widescreen(bool on)
 {
     g_widescreen = on;
+}
+
+void nc_present_set_widescreen_patch(bool on)
+{
+    g_ws_patch = on;
 }
 
 void nc_present_set_crop(int h, int v)
@@ -213,10 +219,16 @@ static void place(uint32_t fw, uint32_t fh, uint32_t ww, uint32_t wh, float *sx,
          * which D3D sets from it); else the console's setting. A frame
          * fills its shape: the 10x11 pixel modes
          * (D3DPRESENTFLAG_10X11PIXELASPECTRATIO, which on a TV leave 32
-         * pixels of black at each side) take the whole of it too. */
+         * pixels of black at each side) take the whole of it too. A
+         * widescreen patch's picture is 16:9 whatever the title says: Bloody
+         * Roar Extreme's and Rayman 3's still tell D3D 4:3, and their 16:9
+         * came out squeezed into a 4:3 box (#532). */
         if (fa < 1.6f) {
             const uint32_t t = nc_dev_nv2a_av_title(), m = nc_dev_nv2a_av_mode();
-            const bool wide = t ? t == 2 : m && !(m & 0x80000000u) ? (m & 0x10000000u) != 0 : g_widescreen;
+            const bool wide = g_ws_patch ? true
+                              : t        ? t == 2
+                              : m && !(m & 0x80000000u) ? (m & 0x10000000u) != 0
+                                                        : g_widescreen;
             fa = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
         }
         break;

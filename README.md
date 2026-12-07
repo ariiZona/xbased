@@ -65,9 +65,9 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 
 | Platform | File | |
 |---|---|---|
-| **Windows** 10/11 (x64) | `xbased-1.2.35-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
-| **Linux** (x86-64) | `xbased-1.2.35-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
-| **Xbox** Series X\|S (Developer Mode) | `xbased-1.2.35-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
+| **Windows** 10/11 (x64) | `xbased-1.2.36-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
+| **Linux** (x86-64) | `xbased-1.2.36-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.2.36-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
 You can get all three from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
@@ -115,6 +115,9 @@ console in Developer Mode and a USB drive for your games.
   The View button or V switches between them.
 - Favorites and the games you played last come first, and you can turn off
   either one.
+- Time played and last played show on each game. They're kept with your
+  favorites, hidden games and names in `playtime.txt`, next to `xbased.ini`,
+  so a copy of that file backs them up.
 - Each game has its own page where you can play, load a state, change its
   settings, patches and controls, rename it, pick your own cover, hide it or
   make a **desktop shortcut** that starts it straight away. That's handy for

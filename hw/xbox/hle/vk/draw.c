@@ -6521,6 +6521,10 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         }
         for (unsigned st = 0; st < 4; st++) {
             unsigned sf = shadow_fmt(c->tex[st]);
+            if (!sf && c->tex[st] && (c->tex_zcol >> st & 1)) {
+                sf = 1;                         /* D24S8 words in a colour target (#540) */
+                k.pk.shadow_col |= 1u << st;
+            }
             if (sf) {
                 k.pk.shadow |= 1u << st;
                 k.pk.shadow_fmt |= sf << (2 * st);
@@ -7357,6 +7361,15 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     }
     float bcf[4] = { ((bc >> 16) & 0xFF) / 255.0f, ((bc >> 8) & 0xFF) / 255.0f,
                      (bc & 0xFF) / 255.0f, (bc >> 24) / 255.0f };
+    /* Constant alpha factors without the constant colour ones: the colour
+     * takes the alpha too. Dozen, where D3D12 has no alpha factor (the Xbox),
+     * blends CONSTANT_ALPHA by the whole constant: Project Zero's movies, one
+     * quad blended by CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA with
+     * 0xFF000000, came out black. Elsewhere only the alpha is read. */
+    if (k.blend_en && (k.src == 0x8003 || k.src == 0x8004 || k.dst == 0x8003 || k.dst == 0x8004) &&
+        k.src != 0x8001 && k.src != 0x8002 && k.dst != 0x8001 && k.dst != 0x8002) {
+        bcf[0] = bcf[1] = bcf[2] = bcf[3];
+    }
     if (!g_rec.valid || memcmp(g_rec.bc, bcf, sizeof(bcf))) {
         memcpy(g_rec.bc, bcf, sizeof(bcf));
         T.vkCmdSetBlendConstants(cb, bcf);

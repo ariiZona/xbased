@@ -83,7 +83,7 @@ bool lib_has_key(const char *key);
 void lib_shutdown(void);
 /* A PNG (or JPEG) file as a texture, NULL if it can't be read. */
 UiTex *lib_load_png(const char *path);
-/* The user's own for a game, kept in <data>/covers/custom.txt: a name
+/* The user's own for a game, kept in <data>/playtime.txt: a name
  * (NULL or "": the disc's again), hidden or not; hidden games are left out
  * of lib_count / lib_get unless shown. */
 void lib_set_name(LibGame *g, const char *name);
@@ -91,7 +91,7 @@ void lib_set_hidden(LibGame *g, bool hidden);
 void lib_show_hidden(bool show);
 /* The games hidden (the copies left out as lib_count leaves them out). */
 int lib_hidden_count(void);
-/* A favorite or not; played now (launched). Kept in custom.txt too. */
+/* A favorite or not; played now (launched). Kept in playtime.txt too. */
 void lib_set_favorite(LibGame *g, bool fav);
 /* The user's own order (#575): g put before `before` (NULL: last), the
  * games numbered again (those not in it yet after the rest, by title). */

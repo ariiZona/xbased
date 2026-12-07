@@ -249,13 +249,24 @@ static void shadow_sample(Buf *b, const HlePshKey *k, unsigned s, bool project3d
            "    if ((pc.flags & (1u << %uu)) != 0u)\n"
            /* a scaled surface's texel coordinates: sz / the resolution scale */
            "      uv /= sz / ((pc.flags & (256u << %uu)) != 0u ? float(pc.flags >> 24) : 1.0);\n"
-           "    float m = %s, r = %s;\n"
-           "    vec4 d = textureGather(sampler2D(uTex2D[nonuniformEXT(ti)], "
-           "uSmp[nonuniformEXT(si)]), uv) * m;\n"
-           "    vec4 p = vec4(%s(d, vec4(r)));\n"
+           "    float m = %s, r = %s;\n",
+        s, s, s, s, s, s, k_max[fmt], r);
+    if ((k->shadow_col >> s) & 1) {
+        /* a colour target holding D24S8 words: the depth its A, R and G bytes */
+        put(b, "    vec4 d = floor(textureGather(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), "
+               "uv, 3) * 255.0 + 0.5) * 65536.0 +\n"
+               "        floor(textureGather(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), "
+               "uv, 0) * 255.0 + 0.5) * 256.0 +\n"
+               "        floor(textureGather(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), "
+               "uv, 1) * 255.0 + 0.5);\n");
+    } else {
+        put(b, "    vec4 d = textureGather(sampler2D(uTex2D[nonuniformEXT(ti)], "
+               "uSmp[nonuniformEXT(si)]), uv) * m;\n");
+    }
+    put(b, "    vec4 p = vec4(%s(d, vec4(r)));\n"
            "    vec2 f = fract(uv * sz - 0.5);\n"
            "    t%u = vec4(mix(mix(p.w, p.z, f.x), mix(p.x, p.y, f.x), f.y));\n",
-        s, s, s, s, s, s, k_max[fmt], r, k_op[func], s);
+        k_op[func], s);
     if (k->debug == 17) {               /* debug view 17: stored depth, r, result */
         put(b, "    shdbg = vec4(d.x / m, r / m, t%u.x, 1.0);\n", s);
     }

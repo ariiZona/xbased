@@ -8,10 +8,12 @@
  * so does whatever the player's own controller or keys press now, as the
  * game would get it. A sets one (a stick: its four ways in turn), X clears
  * it, Y sets them all in turn, View puts the defaults back; LB and RB change
- * the player.
+ * the player. L3 and R3 held two seconds test the controls (#475): what's
+ * pressed lights up and nothing moves or changes, till they're held again.
  */
 #include "native/app/ui/dash_int.h"
 #include "native/app/ui/input_map.h"
+#include "native/app/ui/sound.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -455,6 +457,7 @@ static float PY(const Place *p, float uy)
 typedef struct {
     float on[IM_INPUTS];
     float lx, ly, rx, ry;   /* the sticks as the game gets them, -1..1, up positive */
+    bool combo;             /* L3 and R3 held: the test's (the controller's own, or as bound) */
 } Lit;
 
 static float lit_max(const Lit *l, int a, int n)
@@ -659,6 +662,9 @@ static void read_lit(const Config *c, Lit *l)
     l->on[IM_RDOWN] = l->ry < -dz;
     l->on[IM_RLEFT] = l->rx < -dz;
     l->on[IM_RRIGHT] = l->rx > dz;
+    l->combo = (l->on[IM_LS] > 0 && l->on[IM_RS] > 0) ||
+               (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK) &&
+                SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK));
 }
 
 /* ------------------------------------------------------------ the screen */
@@ -759,6 +765,30 @@ static void remap_queue(const int *inputs, int n)
     dash_push(SCR_REMAP);
 }
 
+/* The test (#475): on while the screen shows (a visit's), L3 and R3 held
+ * TEST_HOLD seconds turn it on or off, once a hold */
+#define TEST_HOLD 2.0
+static bool g_test, g_hold_done;
+static double g_hold_t, g_seen_t;
+
+bool pad_testing(void)
+{
+    return g_test && ui_time() - g_seen_t < 0.5;
+}
+
+/* the combination's glyph: the sticks' clicks, or the keys they're on */
+static void combo_glyph(const Config *c, char *out, size_t n)
+{
+    char k1[48], k2[48], pd[48];
+    im_binding_parts(c, D.player, IM_LS, k1, sizeof(k1), pd, sizeof(pd));
+    im_binding_parts(c, D.player, IM_RS, k2, sizeof(k2), pd, sizeof(pd));
+    if (!D.in.pad && k1[0] && k2[0]) {
+        snprintf(out, n, "%s + %s", k1, k2);
+    } else {
+        snprintf(out, n, "L3 + R3");
+    }
+}
+
 static void reset_yes(Dash *d)
 {
     (void)d;
@@ -786,10 +816,32 @@ void scr_padmap(void)
     const bool focused = !D.ask;
     Lit lit;
     read_lit(c, &lit);
+    if (ui_time() - g_seen_t > 0.5) {
+        g_test = g_hold_done = false;   /* a new visit: no test */
+        g_hold_t = 0;
+    }
+    g_seen_t = ui_time();
+    float hold = 0;
+    if (!focused || !lit.combo) {
+        g_hold_t = 0;
+        g_hold_done = false;
+    } else if (!g_hold_done) {
+        if (!g_hold_t) {
+            g_hold_t = ui_time();
+        }
+        hold = (float)((ui_time() - g_hold_t) / TEST_HOLD);
+        if (hold >= 1) {
+            g_test = !g_test;
+            g_hold_done = true;     /* (let go before the next) */
+            hold = 0;
+            snd_play(SND_SELECT);
+        }
+    }
+    const bool testing = g_test;
     int col = *sel / 100, row = *sel % 100;
-    /* the selected one lit on the picture */
+    /* the selected one lit on the picture (testing: what's pressed alone) */
     Lit shown = lit;
-    if (col) {
+    if (col && !testing) {
         const Item *it = col == 1 ? &k_left[row] : &k_right[row];
         for (int i = 0; i < it->ways; i++) {
             const float pulse = 0.65f + 0.35f * sinf((float)ui_time() * 4);
@@ -800,14 +852,15 @@ void scr_padmap(void)
     if (dev_row) {
         char val[128], line[200];
         im_device_name(c, D.player, val, sizeof(val));
-        snprintf(line, sizeof(line), "%s   %s%s%s", T(S_DEVICE), col == 0 ? "<  " : "", val, col == 0 ? "  >" : "");
+        const bool arrows = col == 0 && !testing;
+        snprintf(line, sizeof(line), "%s   %s%s%s", T(S_DEVICE), arrows ? "<  " : "", val, arrows ? "  >" : "");
         const float tw = ui_text_width(line, 22, UI_FONT_BOLD) + 48, bx = (W - tw) / 2, by = 128;
-        const bool s0 = col == 0;
+        const bool s0 = col == 0 && !testing;
         ui_round(bx, by, tw, 42, 21, s0 ? ui_alpha(UI_GREEN, 0.22f) : ui_alpha(UI_GREEN_DARK, 0.9f));
         ui_round_outline(bx, by, tw, 42, 21, s0 ? 2.0f : 1.2f, s0 ? UI_GREEN_HI : ui_alpha(UI_GREEN, 0.4f));
         ui_text(W / 2, by + 9, line, 22, s0 ? UI_FONT_BOLD : UI_FONT_REGULAR, s0 ? UI_GREEN_HI : UI_GREEN,
                 UI_ALIGN_CENTER);
-        if (focused && D.in.mx >= bx && D.in.mx < bx + tw && D.in.my >= by && D.in.my < by + 42) {
+        if (focused && !testing && D.in.mx >= bx && D.in.mx < bx + tw && D.in.my >= by && D.in.my < by + 42) {
             if (D.in.moved) {
                 *sel = 0;
             }
@@ -818,24 +871,24 @@ void scr_padmap(void)
     }
     duke_back(&L.pic, &shown, L.tex_w);
     for (int i = 0; i < NL; i++) {
-        draw_line(&L, &k_left[i], false, i, col == 1 && row == i, &lit);
+        draw_line(&L, &k_left[i], false, i, !testing && col == 1 && row == i, &lit);
     }
     for (int i = 0; i < NR; i++) {
-        draw_line(&L, &k_right[i], true, i, col == 2 && row == i, &lit);
+        draw_line(&L, &k_right[i], true, i, !testing && col == 2 && row == i, &lit);
     }
     duke_parts(&L.pic, &shown, L.tex_w);
     int hover = -1;
     for (int i = 0; i < NL; i++) {
-        if (draw_item(&L, c, &k_left[i], false, i, col == 1 && row == i, &lit)) {
+        if (draw_item(&L, c, &k_left[i], false, i, !testing && col == 1 && row == i, &lit)) {
             hover = 100 + i;
         }
     }
     for (int i = 0; i < NR; i++) {
-        if (draw_item(&L, c, &k_right[i], true, i, col == 2 && row == i, &lit)) {
+        if (draw_item(&L, c, &k_right[i], true, i, !testing && col == 2 && row == i, &lit)) {
             hover = 200 + i;
         }
     }
-    if (focused) {
+    if (focused && !testing) {
         if (hover >= 0 && D.in.moved) {
             *sel = hover;
         }
@@ -906,6 +959,14 @@ void scr_padmap(void)
             dash_pop();
         }
     }
+    char glyph[112];
+    combo_glyph(c, glyph, sizeof(glyph));
+    if (testing) {
+        ui_text_fit(W / 2, ui_h() - 84, T(S_PAD_TEST_ON), 16, UI_FONT_REGULAR, UI_GREEN_HI, UI_ALIGN_CENTER,
+                    W - 120);
+        draw_hint_named(60, glyph, T(S_PAD_TEST_STOP), hold);
+        return;
+    }
     const Item *si = col == 1 ? &k_left[row] : col == 2 ? &k_right[row] : NULL;
     const bool moded = si && si->ways == 1 && si->input < IM_MODES;
     const int smode = moded ? im_mode(c, D.player, si->input) : IM_MODE_NORMAL;
@@ -918,7 +979,8 @@ void scr_padmap(void)
     if (moded) {
         px = draw_hint_at(px, 4, T(S_MODE));
     }
-    draw_hint_at(px, 5, T(S_RESET_DEFAULTS));
+    px = draw_hint_at(px, 5, T(S_RESET_DEFAULTS));
+    draw_hint_named(px, glyph, T(S_PAD_TEST), hold);
 }
 
 /* The remapping screen's picture: the Duke, the input being set lit */

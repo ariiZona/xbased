@@ -654,14 +654,17 @@ void scr_settings(void)
         opt_bool(&l, S_UI_SOUNDS, "ui.sounds", true, false);
 #ifndef XBASED_UWP
         {
-            /* the game menu's last option: back to the dashboard, or xbased
+            /* the game menu's last option: back to the dashboard, xbased
              * closed (a launcher like LaunchBox started the game, #502; the
-             * Xbox has none) */
-            static const char *const qv[] = {"dash", "exit"};
-            const char *qn[] = {T(S_QUIT_TO_DASH), T(S_QUIT_CLOSE)};
-            opt_choice(&l, S_QUIT_MODE, "ui.quit", qv, qn, 2, "dash");
+             * Xbox has none), or the two (#587) */
+            static const char *const qv[] = {"dash", "exit", "both"};
+            const char *qn[] = {T(S_QUIT_TO_DASH), T(S_QUIT_CLOSE), T(S_QUIT_BOTH)};
+            opt_choice(&l, S_QUIT_MODE, "ui.quit", qv, qn, 3, "dash");
         }
 #endif
+        /* a question before xbased closes, the dashboard's Exit and the game
+         * menu's alike (#587) */
+        opt_bool(&l, S_QUIT_CONFIRM, "ui.quitask", true, false);
         opt_bool(&l, S_CHECK_UPDATES, "update.check", true, false);
         opt_bool(&l, S_SHOW_HIDDEN, "ui.showhidden", false, false);
         opt_bool(&l, S_CLOCK_12H, "ui.clock12", false, false);

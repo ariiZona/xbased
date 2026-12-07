@@ -462,7 +462,7 @@ static bool save_behind(void)
 
 void dash_save_wait(void)
 {
-    lib_save_wait();        /* custom.txt's too */
+    lib_save_wait();        /* playtime.txt's too */
     if (!SV.th) {
         return;
     }
@@ -1167,6 +1167,22 @@ float draw_hint_at(float px, int which, const char *text)
     return px + ui_text(px, py + 3, text, 22, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_LEFT) + 34;
 }
 
+/* A hint whose glyph is a name of its own (a combination: "L3 + R3") on a
+ * dark key, filled from the left as far as fill (0..1: a hold's progress) */
+float draw_hint_named(float px, const char *glyph, const char *text, float fill)
+{
+    const float py = ui_h() - 58, s = 30;
+    const float w = ui_text_width(glyph, s * 0.56f, UI_FONT_BOLD) + s * 0.7f, h = s * 0.84f;
+    ui_round(px, py + s * 0.08f, w, h, h / 2, ui_alpha((UiColor){0x30, 0x34, 0x30, 0xFF}, 0.95f));
+    if (fill > 0) {
+        const float fw = w * fminf(fill, 1);
+        ui_round(px, py + s * 0.08f, fw, h, fminf(h, fw) / 2, ui_alpha(UI_GREEN, 0.9f));
+    }
+    ui_text(px + w / 2, py + s * 0.19f, glyph, s * 0.56f, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
+    px += w + 10;
+    return px + ui_text(px, py + 3, text, 22, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_LEFT) + 34;
+}
+
 float draw_hints(const char *a, const char *b, const char *x, const char *y)
 {
     const char *t[4] = {a, b, x, y};
@@ -1717,7 +1733,7 @@ static const struct {
     {S_UI_43, S_H_UI43, HELP_NOW}, {S_CHECK_UPDATES, S_H_CHECK_UPDATES, HELP_NOW},
     {S_SHOW_HIDDEN, S_H_SHOW_HIDDEN, HELP_NOW}, {S_CLOCK_12H, S_H_CLOCK12, HELP_NOW},
     {S_FAV_FIRST, S_H_FAV_FIRST, HELP_NOW}, {S_LAST_FIRST, S_H_LAST_FIRST, HELP_NOW},
-    {S_QUIT_MODE, S_H_QUIT_MODE, HELP_NOW},
+    {S_QUIT_MODE, S_H_QUIT_MODE, HELP_NOW}, {S_QUIT_CONFIRM, S_H_QUIT_CONFIRM, HELP_NOW},
     {S_DEADZONE, S_H_DEADZONE, HELP_ON_RESUME}, {S_INVERT_RSTICK, S_H_INVERT, HELP_ON_RESUME},
     {S_INVERT_LSTICK, S_H_INVERT, HELP_ON_RESUME}, {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
     {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME}, {S_PAD_BG, S_H_PAD_BG, HELP_ON_RESUME},
@@ -2584,7 +2600,13 @@ static void scr_main(void)
             case S_MEMORY: dash_push(SCR_MEMORY); break;
             case S_SETTINGS: dash_push(SCR_SETTINGS); break;
             case S_ONLINE: dash_push(SCR_ONLINE); break;
-            default: dash_ask(T(S_CONFIRM_EXIT), exit_yes); break;
+            default:
+                if (cfg_bool(&D.global, "ui.quitask", true)) {
+                    dash_ask(T(S_CONFIRM_EXIT), exit_yes);
+                } else {
+                    exit_yes(&D);
+                }
+                break;
             }
         }
     }
@@ -4142,7 +4164,7 @@ int dash_run(SDL_Window *win, const char *exe)
             D.in.pad = saved.pad;
         }
         /* the sounds of what was pressed */
-        if (!D.ask && dash_top() != SCR_REMAP) {
+        if (!D.ask && dash_top() != SCR_REMAP && !pad_testing()) {
             if (saved.ok || saved.click) {
                 snd_play(SND_SELECT);
             } else if (saved.back) {
@@ -4339,14 +4361,26 @@ static bool g_ig_saving;            /* the slots screen: saving (else loading) *
 static bool g_ig_thumbs_stale;   /* the slots' pictures to read again */
 static bool g_ig_done;
 
+static void ig_close_yes(Dash *d)
+{
+    (void)d;
+    g_ig_result = DASH_INGAME_CLOSE;
+    g_ig_done = true;
+}
+
 static void scr_ingame(void)
 {
     const float W = ui_w(), H = ui_h();
     draw_header(D.cur->g.title, NULL);
+    /* the last option: back to the dashboard, or xbased closed (Interface >
+     * Quit from a game: a launcher like LaunchBox started the game, #502),
+     * or the two (#587) */
+    const char *qm = cfg_get(&D.global, "ui.quit");
+    const bool close = qm && !strcmp(qm, "exit"), both = qm && !strcmp(qm, "both");
     List l;
     const float lw = 520;
-    /* its nine rows in sight, Quit to dashboard among them */
-    const float rh = fminf(56, floorf((H - 236) / 9));
+    /* its rows in sight, the quit ones among them */
+    const float rh = fminf(56, floorf((H - 236) / (both ? 10 : 9)));
     list_begin(&l, (W - lw) / 2, 140, lw, H - 236, rh);
     if (list_row(&l, T(S_RESUME), NULL, NULL)) {
         g_ig_result = DASH_INGAME_RESUME;
@@ -4393,13 +4427,16 @@ static void scr_ingame(void)
         g_ig_result = DASH_INGAME_RESTART;
         g_ig_done = true;
     }
-    /* back to the dashboard, or xbased closed (Interface > Quit from a
-     * game: a launcher like LaunchBox started the game, #502) */
-    const char *qm = cfg_get(&D.global, "ui.quit");
-    const bool close = qm && !strcmp(qm, "exit");
-    if (list_row(&l, T(close ? S_QUIT_XBASED : S_QUIT_GAME), NULL, NULL)) {
-        g_ig_result = close ? DASH_INGAME_CLOSE : DASH_INGAME_QUIT;
+    if (!close && list_row(&l, T(S_QUIT_GAME), NULL, NULL)) {
+        g_ig_result = DASH_INGAME_QUIT;
         g_ig_done = true;
+    }
+    if ((close || both) && list_row(&l, T(S_QUIT_XBASED), NULL, NULL)) {
+        if (cfg_bool(&D.global, "ui.quitask", true)) {
+            dash_ask(T(S_CONFIRM_EXIT), ig_close_yes);  /* No picked first: a stray press */
+        } else {
+            ig_close_yes(&D);
+        }
     }
     list_end(&l);
     if (D.in.back || D.in.start) {
@@ -4578,7 +4615,7 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
             D.in.mx = D.in.my = -1;
             D.in.pad = saved.pad;
         }
-        if (!D.ask && dash_top() != SCR_REMAP) {
+        if (!D.ask && dash_top() != SCR_REMAP && !pad_testing()) {
             if (saved.ok || saved.click) {
                 snd_play(SND_SELECT);
             } else if (saved.back) {

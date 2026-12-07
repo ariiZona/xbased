@@ -593,7 +593,26 @@ bool nc_fold_xbe_path(const char *path, char *out, size_t cap)
         const bool sep = n && (path[n - 1] == '/' || path[n - 1] == '\\');
         snprintf(p, sizeof(p), "%s%sdefault.xbe", path, sep ? "" : "/");
         if (stat(p, &st) || S_ISDIR(st.st_mode)) {
-            return false;
+            /* another spelling (DEFAULT.XBE, as some dumps have it), on a
+             * file system that tells them apart (#594) */
+            bool found = false;
+#ifdef _WIN32
+            DIR *d = NULL;
+#else
+            DIR *d = opendir(path);
+#endif
+            for (struct dirent *de; d && !found && (de = readdir(d));) {
+                if (!strcasecmp(de->d_name, "default.xbe")) {
+                    snprintf(p, sizeof(p), "%s%s%s", path, sep ? "" : "/", de->d_name);
+                    found = !stat(p, &st) && !S_ISDIR(st.st_mode);
+                }
+            }
+            if (d) {
+                closedir(d);
+            }
+            if (!found) {
+                return false;
+            }
         }
     } else {
         const char *b = strrchr(path, '/'), *b2 = strrchr(path, '\\');

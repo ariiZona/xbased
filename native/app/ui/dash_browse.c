@@ -11,6 +11,7 @@
  * a network share) doesn't hold the dashboard.
  */
 #include "native/app/ui/dash_int.h"
+#include "native/core/fold_image.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -706,8 +707,7 @@ static bool has_default_xbe(const char *dir)
 {
     char p[PATH_MAX_B];
     SDL_PathInfo pi;
-    join(p, sizeof(p), dir, "default.xbe");
-    return SDL_GetPathInfo(p, &pi) && pi.type == SDL_PATHTYPE_FILE;
+    return SDL_GetPathInfo(dir, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY && nc_fold_xbe_path(dir, p, sizeof(p));
 }
 
 static void choose_file(const char *path);

@@ -2984,6 +2984,7 @@ int main(int argc, char *argv[])
         }
     }
     nc_present_set_widescreen(opt.video >= 0 && (opt.video & NC_VIDEO_WIDESCREEN));
+    nc_present_set_widescreen_patch(!g_online && nc_win_mods_widescreen());
     nc_log("xbased-app", "native core: disc %s, hdd %s%s", g_disc, hdd, opt.uncap ? ", frame rate uncapped" : "");
 
     const char *title = strrchr(g_disc, '\\');

@@ -1,5 +1,40 @@
 # xbased changelog
 
+## 1.2.36 (2026-12)
+
+### New
+- Quit from a game, in Settings > Interface, has a third choice, Both
+  (#587). The game menu then ends with Quit to dashboard and Quit xbased.
+- Closing xbased asks first, with No picked, from the dashboard's Exit
+  and from the game menu's Quit xbased alike (#587). Ask before closing
+  xbased, in the same place, turns the question off.
+- Time played, last played, favorites, hidden games and the names you
+  gave your games are now kept in playtime.txt beside xbased.ini, where
+  they're easy to find and back up (#587). They used to be in the covers
+  folder, and the old file moves over by itself.
+- A test mode in the controller settings (#475). Hold L3 and R3 for two
+  seconds and whatever you press lights up on the controller, without
+  moving anything or changing a binding. Hold them again to leave it.
+
+### Fixes
+- The light that comes in with the passing train in Splinter Cell:
+  Pandora Tomorrow's Paris tunnel shone through the walls instead of the
+  windows (#540). The game copies the train light's shadow map into small
+  images and reads them back as depth, and xbased found no depth there,
+  so nothing blocked the light. Those copies now block it as on a
+  console.
+- With Aspect ratio on Auto, a game with a widescreen patch on, such as
+  Bloody Roar Extreme or Rayman 3's PAL version, came out squeezed into a
+  4:3 box (#532). Those games still tell the console they're 4:3. Auto
+  now shows them at 16:9 while the patch is on.
+- On Linux, a game kept as a folder whose DEFAULT.XBE is in capitals
+  didn't show in Games, and adding it said it was already there (#594).
+
+### Xbox Series X|S
+- Project Zero's movies were black, with only the game's subtitles over
+  them (#613). The console's graphics driver blended them by the whole
+  constant colour where the game asked for its alpha alone.
+
 ## 1.2.35 (2026-12)
 
 ### Fixes

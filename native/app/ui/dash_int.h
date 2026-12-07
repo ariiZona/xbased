@@ -163,6 +163,9 @@ void draw_header(const char *title, const char *sub);
 float draw_hints(const char *a, const char *b, const char *x, const char *y);
 /* one more hint at px (which: as draw_button_glyph's); its end's x */
 float draw_hint_at(float px, int which, const char *text);
+float draw_hint_named(float px, const char *glyph, const char *text, float fill);
+/* The controls' test (#475) on: the screen's presses aren't the menu's */
+bool pad_testing(void);
 /* 0 A, 1 B, 2 X, 3 Y, 4 the triggers (LT RT), 5 View */
 void draw_button_glyph(float x, float y, int which, float size);
 float ease(float t);

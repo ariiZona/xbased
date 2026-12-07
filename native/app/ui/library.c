@@ -80,14 +80,12 @@ static bool is_image_name(const char *name)
                    !SDL_strcasecmp(dot, ".chd"));
 }
 
-/* An extracted game's folder: a default.xbe in it (#214) */
+/* An extracted game's folder: a default.xbe in it (#214), any spelling (#594) */
 static bool is_game_folder(const char *dir)
 {
     char p[1200];
     SDL_PathInfo pi;
-    const size_t n = strlen(dir);
-    snprintf(p, sizeof(p), "%s%sdefault.xbe", dir, n && (dir[n - 1] == '/' || dir[n - 1] == '\\') ? "" : "/");
-    return SDL_GetPathInfo(p, &pi) && pi.type == SDL_PATHTYPE_FILE;
+    return SDL_GetPathInfo(dir, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY && nc_fold_xbe_path(dir, p, sizeof(p));
 }
 
 static void icon_path(const XdGame *g, char *out, size_t n)
@@ -106,7 +104,7 @@ static void cover_path(const XdGame *g, char *out, size_t n)
 
 /* ------------------------------------------------------------ the user's */
 
-/* custom.txt: a line a game the user changed, its key, 1 if hidden (else
+/* playtime.txt: a line a game the user changed, its key, 1 if hidden (else
  * 0), its name ("" for the disc's), then 1 if a favorite, when it was last
  * played (a time_t), how long it has been played in all (seconds) and its
  * place in the user's own order (0 none; these left out by older versions,
@@ -123,11 +121,23 @@ static Custom *g_custom;
 static int g_ncustom;
 static bool g_custom_loaded, g_custom_broken, g_show_hidden = true;   /* the Games screen sets it while it draws */
 
+/* <data>/playtime.txt, beside xbased.ini where it's found and backed up with
+ * the settings (#587); before it, covers/custom.txt, a folder of art that
+ * looks fine to empty: moved over the first time */
 static void custom_path(char *out, size_t n)
 {
-    char d[1100];
-    covers_dir(d, sizeof(d));
-    snprintf(out, n, "%s/custom.txt", d);
+    snprintf(out, n, "%splaytime.txt", cfg_data_dir());
+    static bool moved;
+    if (!moved) {
+        moved = true;
+        char d[1100], old[1200];
+        covers_dir(d, sizeof(d));
+        snprintf(old, sizeof(old), "%s/custom.txt", d);
+        if (!SDL_GetPathInfo(out, NULL) && SDL_GetPathInfo(old, NULL) && rename(old, out) != 0) {
+            snprintf(out, n, "%s", old);    /* not moved (another drive's folder?): the old one still */
+            moved = false;
+        }
+    }
 }
 
 #ifdef XBASED_UWP
@@ -147,7 +157,7 @@ static char *next_line(char **s)
     return l;
 }
 
-/* custom.txt read, no lock held (a file on the Xbox's USB drive takes a
+/* playtime.txt read, no lock held (a file on the Xbox's USB drive takes a
  * quarter second to open: not with the screen waiting for L.mu) */
 typedef struct {
     Custom *v;
@@ -243,7 +253,7 @@ static void custom_load(void)
 
 static Custom *custom_of(const char *key, bool want);
 
-/* custom.txt as text whole, then in the old one's place: a crash halfway
+/* playtime.txt as text whole, then in the old one's place: a crash halfway
  * keeps the old */
 static void custom_write(const char *t, size_t n)
 {
@@ -264,7 +274,7 @@ static void custom_write(const char *t, size_t n)
 }
 
 #ifdef XBASED_UWP
-/* The Xbox: custom.txt written on a thread of its own (a file on the USB
+/* The Xbox: playtime.txt written on a thread of its own (a file on the USB
  * drive is the broker's quarter second a step and a save is four: the
  * dashboard stood still 1.4 s as it counted a game's time played, the
  * library's lock held). The newest text alone is written; lib_save_wait
@@ -439,7 +449,7 @@ static const char *cert_title(const LibGame *g)
 /* The user's key for g: its title id and version, and its disc's name
  * hashed. Prototypes, homebrew and modded discs often share a title id and
  * version with another game (He-Man with an Aliens vs Predator homebrew):
- * keyed by the id alone, hiding one hid both. An older custom.txt's line
+ * keyed by the id alone, hiding one hid both. An older file's line
  * (the id and version alone) still applies to a game with none of its own,
  * and is where a new line starts from. */
 static void user_key(const LibGame *g, char *out, size_t n, bool disc)

@@ -3986,11 +3986,12 @@ static PbObj *grow_target(PbObj *o, uint32_t th)
     return t;
 }
 
-static uint32_t texture(unsigned s, bool *unset, bool *lin)
+static uint32_t texture(unsigned s, bool *unset, bool *lin, bool *zcol)
 {
     uint32_t b = 64 * s;
     *unset = false;
     *lin = false;
+    *zcol = false;
     if (!(R(NV097_SET_TEXTURE_CONTROL0 + b) & 0x40000000u)) {
         *unset = true;
         return 0;
@@ -4085,6 +4086,31 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin)
             best = NULL;
         }
     }
+    /* A linear D24S8 texture over a 32-bit colour target's memory, no depth
+     * buffer there: the depth words a draw wrote as colour, compared as a
+     * shadow buffer (vk/draw.c, psh.c shadow_sample). Splinter Cell Pandora
+     * Tomorrow copies pieces of its passing train's 1024 x 512 shadow buffer,
+     * read as A8R8G8B8, into 128 x 128 colour targets, and its light shafts
+     * compare their depth with those; with no texture the stage was white,
+     * every compare passed and the shafts shone through the tunnel's walls
+     * instead of its windows (#540) */
+    if (want_depth && !best && code == HLE_XFMT_LIN_D24S8) {
+        const uint32_t tp = R(NV097_SET_TEXTURE_CONTROL1 + b) >> 16, tr = R(NV097_SET_TEXTURE_IMAGE_RECT + b);
+        PbObj *col = NULL;
+        for (unsigned i = 0; i < g_pd.nobjs; i++) {
+            PbObj *o = &g_pd.objs[i];
+            const HleFmtInfo *oi = o->d.pa == pa && !o->owner ? hle_fmt_info(o->d.xfmt) : NULL;
+            if (oi && !(oi->flags & HLE_FI_DEPTH) && oi->bpp == 32 && o->d.pitch == tp &&
+                o->d.w >= (tr >> 16) && o->d.h >= (tr & 0xFFFF) && (!col || o->written > col->written)) {
+                col = o;
+            }
+        }
+        if (col && !coh_mem_newer(col)) {
+            rt_cpu_sync(col->id);
+            *zcol = true;
+            return col->id;
+        }
+    }
     if (best) {
         rt_cpu_sync(best->id);
     }
@@ -4122,7 +4148,7 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin)
     if (!t->id) {
         if (g_pd.ntex >= TEX_MAX) {
             tex_evict();
-            return texture(s, unset, lin);
+            return texture(s, unset, lin, zcol);
         }
         memcpy(t->key, key, sizeof(key));
         t->id = g_pd.next_id++;
@@ -5294,10 +5320,11 @@ static void emit(HleCmdDraw *d)
         ds_written();                   /* depth test and writes, or stencil writes */
     }
     for (unsigned s = 0; s < 4; s++) {
-        bool unset, lin;
-        d->tex[s] = texture(s, &unset, &lin);
+        bool unset, lin, zcol;
+        d->tex[s] = texture(s, &unset, &lin, &zcol);
         d->tex_unset |= (uint32_t)unset << s;
         d->tex_lin |= (uint32_t)lin << s;
+        d->tex_zcol |= (uint32_t)zcol << s;
         /* per draw: the state cache isn't rebuilt when only a texture changes */
         d->tex_rect[s] = lin ? R(NV097_SET_TEXTURE_IMAGE_RECT + 64 * s) : 0;
         d->tex_ord |= tex_order(s, d->tex[s]) << 2 * s;

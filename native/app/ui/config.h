@@ -47,8 +47,8 @@ int cfg_all(const Config *c, const char *key, const char **out, int max);
 void cfg_add(Config *c, const char *key, const char *val);
 void cfg_remove_value(Config *c, const char *key, const char *val);
 
-/* Where the emulator keeps its data (xbased.ini, hdd, states, games/,
- * covers/): beside the executable (Windows, or a portable.txt there), else
+/* Where the emulator keeps its data (xbased.ini, playtime.txt, hdd, states,
+ * games/, covers/): beside the executable (Windows, or a portable.txt there), else
  * the user's data folder (Linux: ~/.local/share/xbased). Ends in a separator. */
 const char *cfg_data_dir(void);
 #ifdef XBASED_UWP

@@ -2203,13 +2203,26 @@ void hle_pbd_trap(void)
 
 static uint32_t object_at(uint32_t pa);
 
+static int64_t g_frame_us = 33333;      /* the game's frame time, smoothed (atomic) */
+
+int64_t hle_pbd_frame_us(void)
+{
+    return __atomic_load_n(&g_frame_us, __ATOMIC_RELAXED);
+}
+
 /* A frame presented: the frame rate in the log every 5 s (perf A/B from the
- * log: xbased-hle-fps). */
+ * log: xbased-hle-fps), and the game's frame time (a pause or a load's gap
+ * left out). */
 static void fps_log(void)
 {
-    static int64_t s_t0;
+    static int64_t s_t0, s_last;
     static unsigned s_n, s_n0;
     const int64_t now = g_get_monotonic_time();
+    if (s_last && now - s_last < 200000) {
+        const int64_t f = __atomic_load_n(&g_frame_us, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_frame_us, f + (now - s_last - f) / 8, __ATOMIC_RELAXED);
+    }
+    s_last = now;
     s_n++;
     if (!s_t0) {
         s_t0 = now;

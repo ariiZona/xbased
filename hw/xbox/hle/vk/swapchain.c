@@ -1000,7 +1000,12 @@ static bool make_swapchain(uint32_t w, uint32_t h)
                                          : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
     const uint32_t vm = vsync_now();
-    if (vm != 1) {
+#ifdef XBASED_UWP
+    const bool newest = true;   /* the Xbox's V-Sync, below */
+#else
+    const bool newest = false;
+#endif
+    if (vm != 1 || newest) {
         uint32_t nm = 0;
         VkPresentModeKHR modes[16];
         if (vkGetPhysicalDeviceSurfacePresentModesKHR(g_hvk.phys, g_ps.surf, &nm, NULL) == VK_SUCCESS) {
@@ -1008,7 +1013,18 @@ static bool make_swapchain(uint32_t w, uint32_t h)
             vkGetPhysicalDeviceSurfacePresentModesKHR(g_hvk.phys, g_ps.surf, &nm, modes);
         }
         for (uint32_t i = 0; i < nm; i++) {
-            if (vm == 2) {
+            if (vm == 1) {
+                /* The Xbox: MAILBOX, the newest picture at each vsync,
+                 * whole (DXGI's interval 0 without its tearing flag). The
+                 * vblank lock (native/app/vsync.c) is the one clock: it
+                 * times each frame midway through a refresh, and nothing
+                 * here waits for a vsync. FIFO waited: a second present in
+                 * one refresh (a frame late for its vsync, the overlay's)
+                 * held the presenter until the vsync, and at 60 fps every
+                 * frame after it was a refresh late (as on the PC,
+                 * win_frame.c). */
+                pm = modes[i] == VK_PRESENT_MODE_MAILBOX_KHR ? modes[i] : pm;
+            } else if (vm == 2) {
                 /* adaptive: FIFO, an image late for its vblank shown at once (FIFO where there's none) */
                 pm = modes[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? modes[i] : pm;
             } else if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
@@ -1059,6 +1075,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
                 pm == VK_PRESENT_MODE_FIFO_KHR                ? "on"
                 : pm == VK_PRESENT_MODE_FIFO_RELAXED_KHR      ? "adaptive (FIFO relaxed)"
                 : pm == VK_PRESENT_MODE_IMMEDIATE_KHR         ? "off (immediate)"
+                : vm == 1                                     ? "on (mailbox)"
                                                               : "off (mailbox)",
                 vm == 2 && pm == VK_PRESENT_MODE_FIFO_KHR ? " (adaptive: the surface has no FIFO relaxed)" : "");
     }
@@ -1159,18 +1176,15 @@ void hle_present_set_ff(bool on)
  * (#554: FIFO RELAXED, the frame's presenter its own way). A change makes
  * the swapchain again at the next frame. The emulated display's 60 Hz
  * paces the frames either way (present.c).
- * The Xbox: always off. Its compositor shows whole frames, so off doesn't
- * tear there, and FIFO only added input lag. */
-#ifdef XBASED_UWP
-static int g_vsync = 0;
-#else
+ * The Xbox: always on, as MAILBOX (make_swapchain). Off, its presents cut
+ * the picture where they fell (#610: a line across I-Ninja and Jet Set
+ * Radio Future, midway down, where the vblank lock puts them). */
 static int g_vsync = 1;
-#endif
 
 void hle_present_set_vsync(int mode)
 {
 #ifdef XBASED_UWP
-    mode = 0;
+    mode = 1;
 #endif
     mode = mode < 0 || mode > 2 ? 1 : mode;
     if (mode != g_vsync) {

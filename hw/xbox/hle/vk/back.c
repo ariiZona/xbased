@@ -2983,6 +2983,22 @@ bool hle_back_running(void)
     return g_back.running;
 }
 
+/* The process about to end (a quit, a relaunch, a state loaded): what the
+ * pipeline record and cache hold since their last write (once a second, once
+ * a minute) written now. On the Xbox the cache's write also keeps Dozen's
+ * compiled pipeline states (vk/pcache.c); a run under a minute kept none. */
+void hle_back_save_caches(void)
+{
+    if (!g_back.running) {
+        return;
+    }
+    const int64_t t0 = g_get_monotonic_time();
+    hle_pipe_flush(true);
+    hle_pcache_save(true);
+    hle_log("xbased-hle-pipe", "caches written at the end in %.0f ms",
+            (g_get_monotonic_time() - t0) / 1000.0);
+}
+
 /* A commit (hle_fe_commit, its ring publish before): the event only for a
  * render thread going to sleep. Set at every commit, its mutex was ~6 % of
  * the push-buffer decoder's time (Blinx), the render thread mostly awake

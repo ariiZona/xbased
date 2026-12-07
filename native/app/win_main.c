@@ -421,6 +421,7 @@ static void on_hangup(int sig)
 static _Noreturn void exit_now(int code)
 {
     saves_finish();         /* a savestate being written: whole first */
+    nc_hle_save_caches();   /* the shaders built since their last write */
     paused_note();
 #ifdef XBASED_UWP
     dash_save_wait();       /* the settings the in-game menu saved: written */
@@ -468,6 +469,7 @@ static void run_again(const char *extra, bool hold)
 {
     pause_core(true);    /* the picture held is the last one */
     nc_audio_set_paused(true);
+    nc_hle_save_caches();   /* read by the next run */
 #ifdef XBASED_UWP
     /* the Xbox: the console's splash screen, plain black (the manifest's),
      * comes between the two runs whatever this one does; after it the
@@ -1148,7 +1150,11 @@ static void fs_mode(SDL_Window *w)
 }
 static int g_fps_cap;   /* ... its limit, uncapped (0: none) */
 static float g_volume = 1.0f;
+#ifdef XBASED_UWP
+static bool g_mute_bg = false;  /* (the Xbox: the console sets the sound of an app behind) */
+#else
 static bool g_mute_bg = true;   /* silent while the window isn't the active one */
+#endif
 
 static char g_shot_asked[MAX_PATH + 128];  /* the shortcut's picture, its end not seen yet */
 static double g_shot_asked_t;
@@ -1846,9 +1852,11 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
             g_volume = atoi(v) / 100.0f;
             nc_audio_set_volume(g_volume);
         }
+#ifndef XBASED_UWP
         if ((v = cfg_get(c, "mutebg"))) {
             g_mute_bg = atoi(v) != 0;
         }
+#endif
         if ((v = cfg_get(c, "hrtf"))) {
             nc_apu_set_hrtf(atoi(v) != 0);
         }
@@ -2442,7 +2450,9 @@ static void hotkey_do(SDL_Window *win, int h, bool down, int slot, bool *paused,
         ff_apply();
         break;
     case IM_HK_SHOT:
-        screenshot();
+#ifndef XBASED_UWP
+        screenshot();   /* (the Xbox: its own captures, a shortcut set before left unused) */
+#endif
         break;
     case IM_HK_MENU:
         ingame_menu(win, paused, minimized);
@@ -2945,7 +2955,9 @@ int main(int argc, char *argv[])
         } else if (!strncmp(a, "showfps=", 8)) {
             nc_present_set_show_fps(atoi(a + 8) != 0);
         } else if (!strncmp(a, "mutebg=", 7)) {
+#ifndef XBASED_UWP
             g_mute_bg = atoi(a + 7) != 0;
+#endif
         }
     }
     if (g_online) {

@@ -1,5 +1,39 @@
 # xbased changelog
 
+## 1.2.35 (2026-12)
+
+### Fixes
+- The hybrid shader mode now works on every GPU. On AMD drivers without
+  graphics pipeline libraries, and on the Xbox, it had no interpreters to
+  draw with while a new shader was built, so objects went missing for a
+  moment and some games stuttered the first time through an area. Its
+  interpreters are now built there as whole pipelines, the way Dolphin's
+  ubershaders work, ready before the games need them. Every install
+  switches to hybrid once more, and a mode chosen after that stays.
+- Shaders built just before loading a savestate, restarting a game or
+  quitting xbased were lost, since the cache was written at most once a
+  minute. They're now kept for next time.
+
+### Xbox Series X|S
+- A horizontal line tore across the picture in I-Ninja, Jet Set Radio
+  Future, Project Gotham Racing 2 and other games on TVs without variable
+  refresh (#610). V-Sync is now always on, showing the newest whole frame
+  at each refresh without making the emulator wait for it, so it adds no
+  input lag.
+- The console's display runs at a slightly different rate on each
+  launch, down to 58.4 Hz, and on the slower ones the emulated display
+  drifted off it and dropped a frame every half second or so. With
+  variable refresh allowed, the console's occasional half-refresh shifts
+  could also throw it off. It now stays on the console's refresh every
+  time.
+- Hybrid is the only shader mode, so Settings has no choice for it.
+- No screenshot shortcut (the console's Share button takes its own
+  captures), no mute in background (the console handles an app's sound
+  when it's behind) and no import from xemu's disk.
+- A save copied from Memory goes to a folder you pick in the dashboard's
+  browser, a USB drive's for example, instead of the app's own exports
+  folder that nothing else could open.
+
 ## 1.2.34 (2026-12)
 
 ### New

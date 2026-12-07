@@ -182,7 +182,7 @@ static void mouse_rows(List *l)
 
 /* V-Sync: on, adaptive (#554: a frame late for its refresh shown at once,
  * torn; on while the beam simulator runs) or off. The Xbox has no row: it's
- * always off there (swapchain.c). */
+ * always on there (swapchain.c). */
 static void opt_vsync(List *l)
 {
 #ifdef XBASED_UWP
@@ -549,7 +549,9 @@ void scr_settings(void)
         opt_choice(&l, S_AUDIO_OUTPUT, "audio", av, an, 2, "stereo");
         opt_int(&l, S_VOLUME, "volume", 0, 100, 5, 100, "%");
         opt_bool(&l, S_HRTF, "hrtf", true, false);
+#ifndef XBASED_UWP
         opt_bool(&l, S_MUTE_BG, "mutebg", true, false);
+#endif
         {
             /* the custom soundtracks (#366): a folder of the user's songs
              * made into the console's (native/app/soundtracks.c); X off */
@@ -590,13 +592,16 @@ void scr_settings(void)
             const char *dn[] = {T(S_DISC_CONSOLE), T(S_DISC_FAST)};
             opt_choice(&l, S_DISC_SPEED, "devtime", dv, dn, 2, "2");
         }
+#ifndef XBASED_UWP
         {
             /* new shaders (shaders=, native/core/options.h): the interpreters'
-             * meanwhile, their draws skipped meanwhile, or waited for */
+             * meanwhile, their draws skipped meanwhile, or waited for (the
+             * Xbox: no choice, its one mode, nc_option) */
             static const char *const sv[] = {"hybrid", "async", "sync"};
             const char *sn[] = {T(S_SHADERS_HYBRID), T(S_SHADERS_ASYNC), T(S_SHADERS_SYNC)};
             opt_choice(&l, S_SHADERS_MODE, "shaders", sv, sn, 3, "hybrid");
         }
+#endif
         opt_bool(&l, S_PREBUILD, "prebuild", true, false);
         cache_rows(&l);
         {
@@ -834,8 +839,9 @@ void scr_settings(void)
 #endif
         for (int h = 0; h < IM_HOTKEYS; h++) {
 #ifdef XBASED_UWP
-            if (h == IM_HK_FULL) {
-                continue;   /* (the Xbox: always the whole screen) */
+            if (h == IM_HK_FULL || h == IM_HK_SHOT) {
+                continue;   /* (the Xbox: always the whole screen; its own
+                             * captures, on the controller's Share button) */
             }
 #endif
             static const char *const k_names[IM_HOTKEYS] = {"menu", "save", "load", "turbo", "turbotoggle", "pause", "shot",
@@ -953,7 +959,9 @@ void scr_game_settings(void)
         opt_choice(&l, S_AUDIO_OUTPUT, "audio", av, an, 2, "stereo");
         opt_int(&l, S_VOLUME, "volume", 0, 100, 5, 100, "%");
         opt_bool(&l, S_HRTF, "hrtf", true, false);
+#ifndef XBASED_UWP
         opt_bool(&l, S_MUTE_BG, "mutebg", true, false);
+#endif
         break;
     }
     default:
@@ -972,11 +980,13 @@ void scr_game_settings(void)
             }
             opt_choice(&l, S_DISC_SPEED, "devtime", dv, dn, 2, "2");
         }
+#ifndef XBASED_UWP
         {
             static const char *const sv[] = {"hybrid", "async", "sync"};
             const char *sn[] = {T(S_SHADERS_HYBRID), T(S_SHADERS_ASYNC), T(S_SHADERS_SYNC)};
             opt_choice(&l, S_SHADERS_MODE, "shaders", sv, sn, 3, "hybrid");
         }
+#endif
         /* the game's caches and its settings' reset at the end */
         cache_rows(&l);
         if (list_row(&l, T(S_RESET_GAME), NULL, NULL)) {

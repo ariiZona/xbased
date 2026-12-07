@@ -17,6 +17,8 @@ bool hle_back_restart_ok(void);
  * seen: MONITORX/MWAITX, UMONITOR/UMWAIT or PAUSE. */
 void hle_wait_line(const volatile uint32_t *p, uint32_t seen);
 bool hle_back_running(void);
+/* The process about to end: the pipeline record and cache written (any thread). */
+void hle_back_save_caches(void);
 void hle_back_kick(void);
 /* The guest blocks on the timeline: pending fence / kick boundaries are
  * submitted at once (vCPU thread). */

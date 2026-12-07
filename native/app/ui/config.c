@@ -245,6 +245,15 @@ bool cfg_shaders_migrate(Config *c)
         cfg_unset(c, "shaders");
         cfg_set(c, "shaders.reset", "4");
     }
+    reset = cfg_get(c, "shaders.reset");
+    if (atoi(reset) < 5) {
+        /* 5 (after 1.2.34): the interpreters on every GPU now (AMD's, Dozen's,
+         * without pipeline libraries): the shader mode chosen before goes
+         * once, every install in the hybrid mode */
+        had |= cfg_get(c, "shaders") != NULL;
+        cfg_unset(c, "shaders");
+        cfg_set(c, "shaders.reset", "5");
+    }
     /* the GPU precision (1.1.2's exact or fast): this layer hasn't it */
     if (cfg_get(c, "precision")) {
         cfg_unset(c, "precision");

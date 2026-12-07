@@ -702,7 +702,7 @@ void nc_dev_nv2a_display_vsync(uint64_t ns)
         const uint64_t d = ns - last;
         /* the estimate (0: being measured; the published one stays meanwhile) */
         static uint64_t s_p, s_first[9];
-        static unsigned s_nfirst, s_off;
+        static unsigned s_nfirst, s_off, s_odd;
         uint64_t p = s_p;
         const uint64_t pc = p ? p : __atomic_load_n(&g_disp_period_ns, __ATOMIC_RELAXED);
         /* a callback that came late spans whole periods */
@@ -727,11 +727,23 @@ void nc_dev_nv2a_display_vsync(uint64_t ns)
                 }
             }
         } else if (n >= 1 && n <= 4 && one > 5000000ull && one < 50000000ull) {
-            /* every interval, as it was: a wake's lateness counts in the one
-             * before it and against the one after, and the average keeps
-             * clear of it (taken only near whole periods, vsyncs up to 4 ms
-             * late gave 16.0 to 17.2 ms against 16.6 to 16.8) */
-            p = p + ((int64_t)one - (int64_t)p) / 16;
+            if (llabs((int64_t)d - (int64_t)(n * pc)) <= (int64_t)(pc / 4)) {
+                /* every interval, as it was: a wake's lateness counts in the
+                 * one before it and against the one after, and the average
+                 * keeps clear of it (taken only near whole periods, vsyncs up
+                 * to 4 ms late gave 16.0 to 17.2 ms against 16.6 to 16.8).
+                 * Not one and a half: the Xbox's display, variable refresh
+                 * allowed, now and then moves its vsyncs half a refresh after
+                 * a present (25.2 ms between two at 16.8), and counted as one
+                 * refresh, or two of 12.6, that put the period 0.5 ms off at
+                 * once and the vblank off the display (17.2 ms). */
+                p = p + ((int64_t)one - (int64_t)p) / 16;
+                s_odd = 0;
+            } else if (++s_odd >= 64) {
+                p = 0;          /* none near whole periods for a while: measured again */
+                s_nfirst = 0;
+                s_odd = 0;
+            }
         }
         /* A period a whole part of the display mode's (the first interval a
          * short one, the rest counted two to one since): the mode's. Off it
@@ -955,9 +967,14 @@ static uint64_t grid_at_or_after(uint64_t t, uint64_t vs, uint64_t pd, int64_t a
  * refreshes of a 144 Hz display (20.8 ms) or five of 240 Hz: it ran at 48
  * fps, 4 % slow (Crash Bandicoot's European disc at Original). */
 #ifdef XBASED_UWP
-/* The Xbox: its clock has the console's 60 Hz output at 59.44 Hz, 0.84 %
- * off the 59.94 Hz vblank, too near 1 % to keep to it surely */
-#define LOCK_PART 50
+/* The Xbox: 4 %. The vsyncs an app gets (WaitForVBlank) are the console's
+ * compositor's, not the HDMI output's: its own clock, 59.94 Hz on one launch
+ * and 59.6, 59.4 or 58.4 on another (16.68 to 17.13 ms; the output at 119.88
+ * Hz or asked for 59.94 alike), and what a variable refresh display shows.
+ * At 2 % the vblank ran free on the 58.4 Hz launches, a frame dropped every
+ * 0.6 s. Kept to them, a title paced by its vblank runs that much slower
+ * (2.7 % at most seen) and steady. */
+#define LOCK_PART 25
 #else
 #define LOCK_PART 100
 #endif

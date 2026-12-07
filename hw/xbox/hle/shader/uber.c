@@ -222,15 +222,20 @@ static const char k_vs_head[] =
     "  return vec4(0.0);\n"
     "}\n"
     /* an output (vsh.c out_write): R12 is oPos; oFog takes the most significant masked component;
-     * A0 the floor of x a little over (an index computed as a whole number lands on it) */
+     * A0 the floor of x a little over (an index computed as a whole number lands on it).
+     * Each written component is picked on its own: mix() with the bvec4 mask lost components
+     * on the Series X's D3D12 driver (a lamp's light without its red) */
     "void wr(uint w, vec4 v) {\n"
     "  uint ty = w & 7u, ix = (w >> 3) & 255u, m = (w >> 11) & 15u;\n"
     "  bvec4 mk = bvec4((m & 8u) != 0u, (m & 4u) != 0u, (m & 2u) != 0u, (m & 1u) != 0u);\n"
     "  if (ty == 1u && m != 0u) {\n"
-    "    if (ix == 12u) O[0] = mix(O[0], v, mk); else { uint r = ix %% 12u; R[r] = mix(R[r], v, mk); }\n"
+    "    if (ix == 12u) O[0] = vec4(mk.x ? v.x : O[0].x, mk.y ? v.y : O[0].y, mk.z ? v.z : O[0].z, mk.w ? v.w : O[0].w);\n"
+    "    else { uint r = ix %% 12u;\n"
+    "      R[r] = vec4(mk.x ? v.x : R[r].x, mk.y ? v.y : R[r].y, mk.z ? v.z : R[r].z, mk.w ? v.w : R[r].w); }\n"
     "  } else if (ty == 3u && m != 0u) {\n"
     "    if ((ix & 15u) == 5u) { O[5].x = (m & 1u) != 0u ? v.w : (m & 2u) != 0u ? v.z : (m & 4u) != 0u ? v.y : v.x;\n"
-    "      fogw = true; } else { uint r = ix & 15u; O[r] = mix(O[r], v, mk); }\n"
+    "      fogw = true; } else { uint r = ix & 15u;\n"
+    "      O[r] = vec4(mk.x ? v.x : O[r].x, mk.y ? v.y : O[r].y, mk.z ? v.z : O[r].z, mk.w ? v.w : O[r].w); }\n"
     "  } else if (ty == 5u) {\n"
     "    A0 = int(floor(v.x + 1.0 / 1024.0));\n"
     "  }\n"

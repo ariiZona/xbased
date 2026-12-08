@@ -4790,13 +4790,14 @@ static uint32_t flat2d(bool ff)
         return 0;
     }
     float row[4] = { 0.0f, 0.0f, 0.0f, 1.0f };     /* the w: row . v0 */
-    bool v0w = false;
+    bool v0w = false, dph = false;                  /* dph: v0's w taken as 1 (a DPH) */
     if (ff) {
         memcpy(row, &g_pd.r[0x06B0 >> 2], sizeof(row));   /* SET_COMPOSITE_MATRIX row 3 */
     } else if (!g_pd.vuse_ok) {
         return 0;
     } else if (g_pd.vuse.wpos >= 0 && g_pd.vuse.wpos < HLE_VSH_CONSTANTS) {
         memcpy(row, g_pd.consts[g_pd.vuse.wpos], sizeof(row));
+        dph = g_pd.vuse.wdph;
     } else if (g_pd.vuse.wdep == 0) {
         return 1;                           /* the constants' alone */
     } else if (g_pd.vuse.wdep == HLE_VSH_WDEP_V0W) {
@@ -4850,7 +4851,7 @@ static uint32_t flat2d(bool ff)
             }
             hle_vimm_element(fmt & 0xFF, src, v);
         }
-        const float wv = v[0] * row[0] + v[1] * row[1] + v[2] * row[2] + v[3] * row[3];
+        const float wv = v[0] * row[0] + v[1] * row[1] + v[2] * row[2] + (dph ? 1.0f : v[3]) * row[3];
         if (!have) {
             w0 = wv;
             have = true;

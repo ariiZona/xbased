@@ -55,6 +55,7 @@ typedef struct HleVshUse {
     int16_t wpos;               /* the constant c[wpos] whose DP4 with v0 is oPos.w (directly or
                                    moved through a register), -1 any other w: with its x, y and
                                    z 0 the positions have no perspective (pb/pbdraw.c flat2d) */
+    bool wdph;                  /* ... its DPH (v0's w taken as 1: Halo's text) */
     uint8_t wdep;               /* wpos -1: what else oPos.w depends on, HLE_VSH_WDEP_* bits
                                    (0: constants alone) */
     bool zvp;                   /* oPos.z is a product with c[58].z plus c[59].z (the XDK's

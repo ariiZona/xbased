@@ -345,9 +345,11 @@ static const char k_fs_near[] =
     "}\n";
 /* Run: the shape's place goes on along its straight edges (a bar's sides,
  * past 4 console pixels from its corners, a gradient's steps not all at
- * every pixel): an edge whose step stands out followed along its line, up
- * to 64 console pixels each way while it goes on, to a console pixel in
- * the place on either side of it. Out: r, g as Block's, b in the place. */
+ * every pixel): an edge whose step stands out followed along its line,
+ * each way as far as it goes on, to a console pixel in the place on either
+ * side of it (no fixed reach: Halo's menu lines, ~190 console pixels with
+ * their corners at the ends, kept their middles square at 64). Out: r, g
+ * as Block's, b in the place. */
 static const char k_fs_run[] =
     "int bits(ivec2 q) { vec4 k = texelFetch(u_tex, q, 0); return (k.r > 0.5 ? 2 : 0) + (k.g > 0.5 ? 1 : 0); }\n"
     "bool in2d(ivec2 q) { return texelFetch(u_tex, q, 0).b > 0.5; }\n"
@@ -360,7 +362,7 @@ static const char k_fs_run[] =
     "    ivec2 across = m == 0 ? ivec2(1, 0) : ivec2(0, 1), along = ivec2(1) - across;\n"
     "    if ((bits(b) & bit) == 0) continue;\n"
     "    for (int s = -1; s <= 1 && !p; s += 2) {\n"
-    "      for (int i = 0; i <= 64; i++) {\n"
+    "      for (int i = 0; i <= top.x * along.x + top.y * along.y; i++) {\n"
     "        ivec2 q = b + along * (s * i);\n"
     "        if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, top)) || (bits(q) & bit) == 0) break;\n"
     "        if (in2d(q) || in2d(min(q + across, top))) {\n"
@@ -1148,6 +1150,12 @@ static bool g_osd_ff; /* fast forward's sign shown */
 
 static float g_clip_x = 1.0f, g_clip_y = 1.0f;
 static float g_grow_x = 1.0f, g_grow_y = 1.0f;
+static float g_frame_rect[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+
+void hle_present_frame_rect(float r[4])
+{
+    memcpy(r, g_frame_rect, sizeof(g_frame_rect));
+}
 
 void hle_present_set_growth(float kx, float ky)
 {
@@ -3383,6 +3391,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
      * to what's in sight */
     HleSlangImg sl_src = { 0 };
     bool sl = false;
+    const float full_x = sx, full_y = sy;   /* the whole frame's place (hle_present_frame_rect) */
     if (presets) {
         const float vx = fminf(fminf(sx, g_clip_x), 1.0f), vy = fminf(fminf(sy, g_clip_y), 1.0f);
         sl = sl_input(cb, f, src, sx, sy, vx, vy, (uint32_t)(vx * (float)iw + 0.5f), &sl_src);
@@ -3392,6 +3401,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
             sy = vy;
         }
     }
+    const float vis_x = sx, vis_y = sy;
     /* downsampling: a frame at a render scale above `down` averaged into
      * an image at the console's resolution times it, which goes on as the
      * frame (a new frame, FXAA's or not, or a new size: made again) */
@@ -3473,6 +3483,15 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         g_ps.up.fxaa = fxaa_done;
         g_ps.up.down = dw != 0;
         g_ps.up.smooth = smooth_done;
+    }
+    /* where the whole frame went: the presets' pass shows the part in sight
+     * alone, the rest past the window's edges */
+    {
+        const float gx = sl && vis_x > 0.0f ? full_x / vis_x : 1.0f, gy = sl && vis_y > 0.0f ? full_y / vis_y : 1.0f;
+        g_frame_rect[0] = rect[0] * gx;
+        g_frame_rect[1] = rect[1] * gy;
+        g_frame_rect[2] = rect[2] * gx;
+        g_frame_rect[3] = rect[3] * gy;
     }
     /* the picture's pass: p over the frame's place, from `from` */
     unsigned p = P_BILINEAR;

@@ -41,6 +41,37 @@ unsigned cc_video(const Config *c)
     return v ? (unsigned)strtoul(v, NULL, 16) : CC_VIDEO_DEFAULT;
 }
 
+static const struct {
+    unsigned bit;
+    const char *key;
+} k_video_keys[] = {{0x10000u, "widescreen"}, {0x80000u, "p480"}, {0x20000u, "p720"}, {0x40000u, "i1080"}};
+
+const char *cc_video_key(unsigned bit)
+{
+    for (size_t i = 0; i < sizeof(k_video_keys) / sizeof(k_video_keys[0]); i++) {
+        if (k_video_keys[i].bit == bit) {
+            return k_video_keys[i].key;
+        }
+    }
+    return NULL;
+}
+
+unsigned cc_game_video(const Config *global, const Config *game)
+{
+    const char *v = game ? cfg_get(game, "video") : NULL;
+    if (v) {
+        return (unsigned)strtoul(v, NULL, 16);
+    }
+    unsigned flags = cc_video(global);
+    for (size_t i = 0; game && i < sizeof(k_video_keys) / sizeof(k_video_keys[0]); i++) {
+        const char *o = cfg_get(game, k_video_keys[i].key);
+        if (o) {
+            flags = strcmp(o, "0") ? flags | k_video_keys[i].bit : flags & ~k_video_keys[i].bit;
+        }
+    }
+    return flags;
+}
+
 static uint32_t rd32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;

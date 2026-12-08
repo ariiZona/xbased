@@ -13,6 +13,7 @@
  * caller's thread, a completion port's packet to its port.
  */
 #include "native/kernel/kernel.h"
+#include "native/arcade/chihiro.h"
 #include "native/core/irq.h"
 #include "native/core/xdvdfs.h"
 
@@ -69,7 +70,11 @@
 
 #define DISC_TIME 0x01C0739BEB8F8000ull /* 2001-01-01 */
 
-enum FileKind { F_DISC, F_HOST, F_VOLUME, F_LINK };
+/* F_MBCOM: a Chihiro's media board communication area (\??\mbcom:), its
+ * offsets the board's registers and mailboxes (arcade/chihiro.c) */
+enum FileKind { F_DISC, F_HOST, F_VOLUME, F_LINK, F_MBCOM };
+#define DEV_MBCOM (-3)
+#define MBCOM_DEVICE "\\Device\\MediaBoard\\Partition1"
 struct DirEntry;
 
 typedef struct NcFile {
@@ -420,11 +425,17 @@ static bool canon(const char *in, char *out, size_t cap)
 }
 
 /* Which device a canonical path is on: -1 the disc, 0..9 a partition,
- * PART_MU the memory unit, -2 unknown. rel receives the path inside the
- * device ("" for its root). */
+ * PART_MU the memory unit, DEV_MBCOM a Chihiro's media board communication
+ * area, -2 unknown. rel receives the path inside the device ("" for its
+ * root). */
 static int device_of(const char *path, const char **rel)
 {
     static const char cd[] = "\\Device\\CdRom0";
+    static const char mb[] = MBCOM_DEVICE;
+    if (nc_chihiro_on() && !strcasecmp(path, mb)) {
+        *rel = path + sizeof(mb) - 1;
+        return DEV_MBCOM;
+    }
     static const char hd[] = "\\Device\\Harddisk0\\Partition";
     static const char mu[] = "\\Device\\MU_";
     if (prefix_ci(path, mu) && isdigit((unsigned char)path[sizeof(mu) - 1]) && mu_on()) {
@@ -1738,7 +1749,10 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t share, uint32_t a
         const size_t at = last ? (size_t)(last - path) : 0;
         const bool in_dir = at == 0 || (at == 3 && !strncmp(path, "\\??", 3)) ||
                             (at == 7 && !strncasecmp(path, "\\Device", 7));
-        nc_log("xbased-native-io", "open %s: unknown device (a missing %s)", path, in_dir ? "name" : "path");
+        static unsigned dev_logged;             /* Sega Golf tries mbsys: on every board read */
+        if (dev_logged++ < 32) {
+            nc_log("xbased-native-io", "open %s: unknown device (a missing %s)", path, in_dir ? "name" : "path");
+        }
         return in_dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
     }
     if (dev == -1) {
@@ -1794,6 +1808,14 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t share, uint32_t a
         nf->disc = df;
         nf->is_dir = dir;
         *info = 1; /* FILE_OPENED */
+    } else if (dev == DEV_MBCOM) {
+        nf = file_new();
+        if (!nf) {
+            return NC_STATUS_INSUFFICIENT_RESOURCES;
+        }
+        nf->kind = F_MBCOM;
+        nf->partition = -1;
+        *info = 1;
     } else if (dev == 0) {
         /* Partition0 is the whole disk, opened raw for its config sectors:
          * they read as zeros (no refurb or cache records) and writes drop. */
@@ -2285,6 +2307,19 @@ static uint64_t read_runs(NcKernel *k, const uint32_t *a, IoRun *run, unsigned n
         return NC_STATUS_INVALID_HANDLE;
     }
     const uint32_t va0 = nrun ? run[0].va : 0;
+    if (nf->kind == F_MBCOM) {
+        /* the media board's registers and mailboxes, answered at once */
+        if (!runs_resident(k, run, nrun)) {
+            return 0;
+        }
+        uint64_t o = io_offset(k, nf, a[7]);
+        for (unsigned i = 0; i < nrun; i++) {
+            nc_vm_will_write(run[i].va, run[i].len);
+            nc_chihiro_com_read((uint32_t)o, nc_vm_host(k->vm, run[i].va), run[i].len);
+            o += run[i].len;
+        }
+        return io_finish(k, nf, a, NC_STATUS_SUCCESS, len, false);
+    }
     const int raw = nf->kind == F_VOLUME && nf->partition == 0 ? 0
                   : nf->kind == F_HOST && nf->is_dir ? partition_root(nf) : -1;
     if (raw == 0 || raw >= 3) {
@@ -2505,6 +2540,14 @@ static bool handle_can_write(const NcFile *nf, const char *what)
     return false;
 }
 
+/* The guest's memory at va for the media board's answers (its hardware
+ * test writes "TEST OK" where the game asked), NULL if not mapped. */
+static uint8_t *mbcom_host(void *ctx, uint32_t va)
+{
+    NcKernel *k = ctx;
+    return nc_kernel_resident(k, va, 8, true) ? nc_vm_host(k->vm, va) : NULL;
+}
+
 /* NtWriteFile's work for len bytes at src (the guest's, read already): a[]
  * as NtWriteFile takes it, its Buffer and Length aside (va: the Buffer, for
  * the trace). */
@@ -2515,6 +2558,10 @@ static uint64_t write_data(NcKernel *k, const uint32_t *a, const uint8_t *src, u
     NcFile *nf = file_of(k, a[0]);
     if (!nf) {
         return NC_STATUS_INVALID_HANDLE;
+    }
+    if (nf->kind == F_MBCOM) {
+        nc_chihiro_com_write((uint32_t)io_offset(k, nf, a[7]), src, len, mbcom_host, k);
+        return io_finish(k, nf, a, NC_STATUS_SUCCESS, len, false);
     }
     if (nf->kind == F_VOLUME) {
         if (nf->partition == 0) {
@@ -3913,6 +3960,12 @@ void nc_io_register(NcKernel *k)
     g_trace_io = getenv("NC_TRACE_IO") != NULL;
     link_set("\\??\\D:", "\\Device\\CdRom0");
     link_set("\\??\\CdRom0:", "\\Device\\CdRom0");     /* the kernel's own, as on the Xbox (the dashboard's) */
+    if (nc_chihiro_on()) {
+        /* a Chihiro's media board: its file system (the game's folder) and
+         * its communication area */
+        link_set("\\??\\mbfs:", "\\Device\\CdRom0");
+        link_set("\\??\\mbcom:", MBCOM_DEVICE);
+    }
     nc_kernel_impl(k, "ExReadWriteRefurbInfo", ExReadWriteRefurbInfo);
     nc_kernel_impl(k, "IoDismountVolumeByName", IoDismountVolumeByName);
 

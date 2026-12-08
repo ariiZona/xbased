@@ -98,6 +98,10 @@ void hle_present_set_clip(float cx, float cy);
 /* ... and how much overscan and the crop grow it, each axis (integer scaling
  * sizes the part in sight) */
 void hle_present_set_growth(float kx, float ky);
+/* Where the last refresh put the whole frame: x0, y0, x1, y1 in clip space
+ * (-1 the window's left and top edges, 1 its right and bottom), the parts
+ * overscan or the crop hide past its place included. The window's thread. */
+void hle_present_frame_rect(float r[4]);
 
 /* The overlay: the front end's interface composited over the picture by the
  * presenter itself (the in-game menu, the transitions, notices), so the

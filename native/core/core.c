@@ -2,6 +2,7 @@
  * xbased native core — boot and run a title.
  */
 #include "native/core/core.h"
+#include "native/arcade/chihiro.h"
 
 void (*nc_crash_hook)(void);
 #include "native/dev/dev.h"
@@ -119,7 +120,30 @@ bool nc_core_boot(NcCore *c, int disc_fd)
      * first mission ("out of physical memory", then a write to 0). */
     const char *mb = getenv("NC_RAM_MB");
     uint32_t ram = mb && atoi(mb) == 128 ? 128u << 20 : NC_RAM_RETAIL;
+    /* A Sega Chihiro game (its boot.id at the disc's root): the machine's
+     * 128 MiB and its media board, the program the boot.id names */
+    NcChihiroBootId arcade;
+    bool chihiro = false;
     if (disc_fd >= 0 && !g_dashboard) {
+        NcDisc d;
+        memset(&d, 0, sizeof(d));
+        const int fd = dup(disc_fd);
+        NcDiscFile f;
+        uint8_t b[NC_CHIHIRO_BOOTID_SIZE];
+        if (fd >= 0 && nc_disc_open(&d, fd)) {
+            chihiro = nc_disc_find(&d, "boot.id", &f) && f.size <= sizeof(b) &&
+                      nc_disc_read(&d, &f, 0, b, f.size) && nc_chihiro_bootid(b, f.size, &arcade);
+            nc_disc_close(&d);
+        } else if (fd >= 0) {
+            close(fd);
+        }
+    }
+    nc_wheel_force_off();       /* (a Chihiro's wheel motor from the game before) */
+    if (chihiro) {
+        nc_chihiro_start(&arcade);
+        ram = 128u << 20;
+    }
+    if (disc_fd >= 0 && !g_dashboard && !chihiro) {
         NcDisc d;
         memset(&d, 0, sizeof(d));
         const int fd = dup(disc_fd);
@@ -181,6 +205,10 @@ bool nc_core_boot(NcCore *c, int disc_fd)
     static uint8_t page[NC_LAUNCH_PAGE];
     bool have_page = false;
     char xbe_path[NC_LAUNCH_PAGE] = "\\default.xbe";
+    if (chihiro) {
+        snprintf(xbe_path, sizeof(xbe_path), "%s%s", arcade.exe[0] == '\\' ? "" : "\\", arcade.exe);
+        snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "\\Device\\CdRom0%s", xbe_path);
+    }
     if (g_dashboard) {
         snprintf(xbe_path, sizeof(xbe_path), "%s", NC_DASHBOARD_PATH);
         snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", NC_DASHBOARD_PATH);
@@ -207,6 +235,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         FILE *fp = fopen(file, "rb");
         if (fp) {
             have_page = fread(page, 1, NC_LAUNCH_PAGE, fp) == NC_LAUNCH_PAGE;
+            nc_chihiro_set_test_run(have_page && fgetc(fp) == 1);   /* a Chihiro's test mode (ex.c) */
             fclose(fp);
             unlink(file);
         }
@@ -241,6 +270,12 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         snprintf(why, sizeof(why), "The game's program (%s) can't be loaded: it's damaged, or xbased doesn't support "
                  "it yet.", name ? name + 1 : xbe_path);
         return boot_failed(why);
+    }
+    if (chihiro) {
+        /* no hard disk to set up (the init flags' 8), as the Chihiro's own
+         * kernel marks its games before they start */
+        const uint32_t flags = c->xbe.info.base + 0x124;
+        nc_vm_wr32(&c->vm, flags, nc_vm_rd32(&c->vm, flags) | 8u);
     }
     nc_kernel_title_loaded(&c->kernel, &c->disc, &c->xbe.file, c->xbe.fd, c->xbe.info.base,
                            c->xbe.info.sizeof_image);

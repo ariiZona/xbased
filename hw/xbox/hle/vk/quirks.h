@@ -54,6 +54,13 @@ enum {
      * time (SNK vs. Capcom's sprites in a fight: 38 fps instead of 58). */
     HLE_QUIRK_COPY_ALIGN = 1u << 5,
 #endif
+    /* No pipelines linked from libraries (vk/gpl.c): pipelines built whole,
+     * the interpreters too. AMD's own drivers crash in the link itself, at
+     * the first draw that needs a new one (Halo 2 on an RX 6600, #325;
+     * Azurik's training room on a Radeon 890M, 24.8.1, #548), while every
+     * validation check passes; drvcrash.c only turned them off from the run
+     * after such a crash. */
+    HLE_QUIRK_NO_GPL = 1u << 6,
 };
 
 extern uint32_t g_hle_quirks;

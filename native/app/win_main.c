@@ -38,6 +38,7 @@
 #include "native/app/ui/xemu_import.h"
 #include "native/app/win_aslr.h"
 #include "native/core/nbd_image.h"
+#include "native/core/gdox_image.h"
 #include "native/core/fold_image.h"
 #include "native/app/win_frame.h"
 #include "native/app/win_session.h"
@@ -57,6 +58,8 @@
 #include "native/core/vm.h"   /* nc_vm_reserve_early */
 #include "native/core/options.h"
 #include "native/dev/usb.h"
+#include "native/arcade/card.h"
+#include "native/arcade/jvs.h"
 #include "native/kernel/kernel.h"
 #include "native/net/net.h"
 #include "native/state/save.h"
@@ -86,10 +89,18 @@
 
 /* native/dev/apu/out.c */
 void nc_audio_set_paused(bool on);
+static bool g_disc_out;     /* the drive's disc taken out (#606): the game held */
+/* the sound paused or let go (still paused while the drive's disc is out) */
+static void audio_pause(bool on)
+{
+    nc_audio_set_paused(on || g_disc_out);
+}
 void nc_audio_set_volume(float v);
 void nc_apu_set_hrtf(bool on);      /* dev/apu/apu.c */
 /* native/dev/ohci.c */
 void nc_dev_ohci_set_pads(unsigned mask);
+/* native/dev/xid.c (usb.h) */
+bool nc_xid_set_kind(unsigned player, int kind);
 /* hw/xbox/hle/pb/pbmode.h */
 bool hle_pb_active(void);
 
@@ -99,6 +110,10 @@ static NcCore g_core;
 
 static void pause_core(bool on);
 static int g_disc_fd = -1;
+/* the disc in a drive (#606): held open for the run */
+static bool g_real_drive;
+static int g_drive_fd = -1;
+static char g_drive_title[128];     /* its game's (the window's title) */
 static SDL_AtomicInt g_core_state; /* 0 booting, 1 running, -1 failed or stopped */
 static HleWindow g_nw;
 static char g_exe_dir[MAX_PATH];
@@ -215,11 +230,16 @@ static void game_options(const char *disc)
     xd_read_game(disc, &g);
     xd_free_game(&g);
     char path[MAX_PATH + 64];
-    snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g.key);
     Config c;
-    cfg_load(&c, path);
-    if (cfg_shaders_migrate(&c)) {
-        cfg_save(&c);
+    if (g.key[0]) {
+        snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g.key);
+        cfg_load(&c, path);
+        if (cfg_shaders_migrate(&c)) {
+            cfg_save(&c);
+        }
+    } else {
+        memset(&c, 0, sizeof(c));   /* a disc that can't be read: no options of its own (no games/.ini) */
+        path[0] = 0;
     }
     /* the command line's options after the game's: move them to the end */
     char *cmdline[MAX_ARGS];
@@ -237,7 +257,10 @@ static void game_options(const char *disc)
         }
         add_arg(a);
     }
-    if (!cfg_get(&c, "devtime") && nc_io_title_disc_fast(g.title_id)) {
+    if (g_real_drive) {
+        /* the drive's own time is the disc's: none emulated on top (#606) */
+        add_arg("devtime=0");
+    } else if (!cfg_get(&c, "devtime") && nc_io_title_disc_fast(g.title_id)) {
         /* its disc fast unless its own settings say (native/kernel/io.c) */
         add_arg("devtime=0");
         nc_log("xbased-app", "disc speed: fast, the game's default");
@@ -252,6 +275,9 @@ static void game_options(const char *disc)
     }
     snprintf(g_key, sizeof(g_key), "%s", g.key);
     g_title_id = g.title_id;
+    if (g_real_drive) {
+        snprintf(g_drive_title, sizeof(g_drive_title), "%s", g.title);
+    }
     Config global;
     snprintf(path, sizeof(path), "%s", cfg_global_path());
     cfg_load(&global, path);
@@ -299,14 +325,10 @@ static void game_options(const char *disc)
         add_arg("langfixed=1");
     }
     if (!cl_video && !cfg_get(&c, "video")) {
-        /* the game's widescreen over the global flags (#593: its own
-         * setting, the rest still the global ones) */
-        const char *ws = cfg_get(&c, "widescreen");
-        unsigned flags = cc_video(&global);
-        if (ws) {
-            flags = strcmp(ws, "0") ? flags | 0x10000u : flags & ~0x10000u;
-        }
-        snprintf(a, sizeof(a), "video=0x%x", flags);
+        /* the game's own flags over the global ones (#593: widescreen,
+         * 480p, 720p and 1080i each its own setting, the rest the global
+         * ones) */
+        snprintf(a, sizeof(a), "video=0x%x", cc_game_video(&global, &c));
         add_arg(a);
     }
 }
@@ -391,6 +413,7 @@ static void paused_note(void)
 /* The emulation paused or let go, its time paused counted (g_paused_ms) */
 static void pause_core(bool on)
 {
+    on = on || g_disc_out;  /* (the drive's disc out: held whatever else lets go) */
     nc_kernel_set_paused(&g_core.kernel, on);
     const uint64_t now = SDL_GetTicks();
     if (on && !g_paused_ms.on) {
@@ -420,6 +443,7 @@ static void on_hangup(int sig)
 
 static _Noreturn void exit_now(int code)
 {
+    nc_gdox_shutdown();     /* a drive's disc given back (its state restored) */
     saves_finish();         /* a savestate being written: whole first */
     nc_hle_save_caches();   /* the shaders built since their last write */
     paused_note();
@@ -468,8 +492,9 @@ static void wait_next_run(void *ev, void *proc);
 static void run_again(const char *extra, bool hold)
 {
     pause_core(true);    /* the picture held is the last one */
-    nc_audio_set_paused(true);
+    audio_pause(true);
     nc_hle_save_caches();   /* read by the next run */
+    nc_gdox_shutdown();     /* a drive's disc given back before the next run opens it */
 #ifdef XBASED_UWP
     /* the Xbox: the console's splash screen, plain black (the manifest's),
      * comes between the two runs whatever this one does; after it the
@@ -642,6 +667,7 @@ static void *core_thread(void *arg)
     SDL_SetAtomicInt(&g_core_state, 1);
     nc_core_run(&g_core);
     nc_log("xbased-app", "core: stopped");
+    nc_wheel_force_off();
     SDL_SetAtomicInt(&g_core_state, -1);
     return NULL;
 }
@@ -665,21 +691,112 @@ static SDL_Gamepad *player_pad(int p)
     return k < 4 ? g_pads[k] : NULL;
 }
 
+/* Player p's wheel (#556): the k-th open one, -1 none. Its device's, or on
+ * auto the wheels in turn for the players whose own slot has no gamepad
+ * (one wheel alone: player 1's). */
+static int player_wheel(int p)
+{
+    const int d = g_map.device[p];
+    if (d > IM_DEV_WHEEL) {
+        const int k = d - IM_DEV_WHEEL - 1;
+        return k < wh_count() ? k : -1;
+    }
+    if (d != 0 || g_pads[p]) {
+        return -1;
+    }
+    int k = 0;
+    for (int q = 0; q < p; q++) {
+        k += g_map.device[q] == 0 && !g_pads[q];
+    }
+    return k < wh_count() ? k : -1;
+}
+
+static unsigned g_pad_mask;         /* the players plugged in (pads_changed) */
+static uint64_t g_replug_at[4];     /* a port pulled out till then: its kind changed */
+
+/* The kind of controller each port shows the game, as its setting and its
+ * device say. A port plugged in whose kind changes while the game runs is
+ * pulled out a moment and plugged in again, as on the console, so the game
+ * finds the new one (a title reads the kind as it finds a controller). */
+static void kinds_update(void)
+{
+    for (int p = 0; p < 4; p++) {
+        const int kind = im_kind_of(g_map.kind[p], g_map.kind_global[p], p, player_wheel(p) >= 0, g_title_id);
+        if (nc_xid_set_kind((unsigned)p, kind) && (g_pad_mask >> p & 1) && SDL_GetAtomicInt(&g_core_state) == 1) {
+            g_replug_at[p] = SDL_GetTicks() + 500;
+        }
+    }
+}
+
 static void pads_changed(void)
 {
+    kinds_update();
+    const uint64_t now = SDL_GetTicks();
     unsigned mask = 0;
+    bool out = false;
     for (int p = 0; p < 4; p++) {
         const int d = g_map.device[p];
-        /* player 1 always (the keyboard, unless set to none); the others with a pad */
-        if (d != -2 && (player_pad(p) || (p == 0 && d <= 0) || d == -1)) {
+        if (now < g_replug_at[p]) {
+            out = true;     /* (pulled out a moment: its kind changed) */
+            continue;
+        }
+        /* player 1 always (the keyboard, unless set to none); the others with a pad or a wheel */
+        if (d != IM_DEV_NONE && (player_pad(p) || player_wheel(p) >= 0 || (p == 0 && d <= 0) || d == IM_DEV_KEYBOARD)) {
             mask |= 1u << p;
         }
     }
-    nc_dev_ohci_set_pads(mask ? mask : 1);
+    g_pad_mask = mask;
+    nc_dev_ohci_set_pads(mask || out ? mask : 1);
+}
+
+/* The ports pulled out for a kind's change plugged in again once their moment is over */
+static void replug_tick(void)
+{
+    bool due = false;
+    const uint64_t now = SDL_GetTicks();
+    for (int p = 0; p < 4; p++) {
+        if (g_replug_at[p] && now >= g_replug_at[p]) {
+            g_replug_at[p] = 0;
+            due = true;
+        }
+    }
+    if (due) {
+        pads_changed();
+    }
+}
+
+/* A player's controller gone while the game runs (1-4, 0 none): the menu
+ * opens with a notice and the game waits (pad.dcpause, #400) */
+static int g_dc_player;
+
+/* A wheel plugged in or out (#556): the list's, and a player's gone opens
+ * the menu as a gamepad's does */
+static void wheels_changed(void)
+{
+    int had[4];
+    for (int p = 0; p < 4; p++) {
+        had[p] = player_wheel(p) >= 0 ? (int)SDL_GetJoystickID(wh_joystick(player_wheel(p))) : 0;
+    }
+    if (!wh_sync()) {
+        return;
+    }
+    for (int p = 0; p < 4 && !g_dc_player; p++) {
+        bool still = false;
+        for (int k = 0; had[p] && k < wh_count(); k++) {
+            still |= (int)SDL_GetJoystickID(wh_joystick(k)) == had[p];
+        }
+        if (had[p] && !still) {
+            g_dc_player = p + 1;
+        }
+    }
+    pads_changed();
 }
 
 static void pad_added(SDL_JoystickID id)
 {
+    if (wh_is_wheel(id)) {
+        return;     /* a wheel SDL has a gamepad mapping for: read as a wheel (wheels_changed) */
+    }
     for (unsigned i = 0; i < 4; i++) {
         if (g_pads[i] && SDL_GetGamepadID(g_pads[i]) == id) {
             return;
@@ -737,6 +854,10 @@ static bool not_a_controller(SDL_JoystickID id, const char *name)
 
 static void joystick_added(SDL_JoystickID id)
 {
+    if (wh_is_wheel(id)) {
+        wheels_changed();   /* a wheel: read raw, never the generic gamepad layout (#556) */
+        return;
+    }
     if (SDL_IsGamepad(id)) {
         return;
     }
@@ -757,10 +878,6 @@ static void joystick_added(SDL_JoystickID id)
            guid);
     SDL_AddGamepadMapping(map); /* a gamepad now: SDL_EVENT_GAMEPAD_ADDED follows */
 }
-
-/* A player's controller gone while the game runs (1-4, 0 none): the menu
- * opens with a notice and the game waits (pad.dcpause, #400) */
-static int g_dc_player;
 
 static void pad_removed(SDL_JoystickID id)
 {
@@ -797,6 +914,7 @@ static void pads_resync(void)
         pad_added(ids[k]);      /* (ones already in keep their place) */
     }
     SDL_free(ids);
+    wh_sync();
     pads_changed();
 }
 
@@ -856,8 +974,413 @@ static bool menu_front(void)    /* (the in-game menu's, dash_set_front_hook) */
 }
 #endif
 
+/* ---- the Steel Battalion controller's panel on the screen (#373) ---- */
+
+/* Its button (Back on a gamepad) opens it over the game, which goes on: a
+ * frame moves over its controls with the d-pad or the stick (the arrows),
+ * A presses the one framed (Enter), B, Back or its button again closes it
+ * (Backspace). Lit as the game lights the controller's. The gamepad and
+ * the keys work the panel alone while it's open, and after it closes till
+ * what closed it is let go (B is a weapon in the game). */
+static struct {
+    bool open, settle;
+    int player;
+    int sel;                /* the box framed (sbc_box) */
+    int rdx, rdy;           /* the direction held, repeating at rep_at */
+    uint64_t rep_at;
+    bool a_was, b_was, p_was;
+} g_sbp = {.sel = -1};
+
+static void sbp_close(void)
+{
+    g_sbp.open = false;
+    g_sbp.settle = true;
+}
+
+/* the panel's own controls held */
+typedef struct {
+    int dx, dy;
+    bool a, b, panel;
+} SbpKeys;
+
+static SbpKeys sbp_keys(int p, SDL_Gamepad *pad, const bool *keys, bool mouse)
+{
+    const Sint16 lx = pad ? SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) : 0;
+    const Sint16 ly = pad ? SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) : 0;
+    const bool up = (pad && (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) || ly < -20000)) ||
+                    (keys && keys[SDL_SCANCODE_UP]);
+    const bool down = (pad && (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ly > 20000)) ||
+                      (keys && keys[SDL_SCANCODE_DOWN]);
+    const bool left = (pad && (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -20000)) ||
+                      (keys && keys[SDL_SCANCODE_LEFT]);
+    const bool right = (pad && (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > 20000)) ||
+                       (keys && keys[SDL_SCANCODE_RIGHT]);
+    const bool a = (pad && SDL_GetGamepadButton(pad, (SDL_GamepadButton)im_face(SDL_GAMEPAD_BUTTON_SOUTH))) ||
+                   (keys && keys[SDL_SCANCODE_RETURN]);
+    const bool b = (pad && (SDL_GetGamepadButton(pad, (SDL_GamepadButton)im_face(SDL_GAMEPAD_BUTTON_EAST)) ||
+                            SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK))) ||
+                   (keys && keys[SDL_SCANCODE_BACKSPACE]);
+    return (SbpKeys){right - left, down - up, a, b, im_sbc_held(&g_map, p, keys, pad, mouse, ISB_PANEL)};
+}
+
+/* the panel's inputs this frame: the input pressed (bit ISB_*), 0 none */
+static uint64_t sbp_input(int p, SDL_Gamepad *pad, const bool *keys, bool mouse)
+{
+    const SbpKeys k = sbp_keys(p, pad, keys, mouse);
+    const int dx = k.dx, dy = k.dy;
+    const uint64_t now = SDL_GetTicks();
+    if ((dx || dy) && ((dx != g_sbp.rdx || dy != g_sbp.rdy) || now >= g_sbp.rep_at)) {
+        const bool first = dx != g_sbp.rdx || dy != g_sbp.rdy;
+        g_sbp.sel = dx ? sbc_box_move(g_sbp.sel, dx, 0) : sbc_box_move(g_sbp.sel, 0, dy);
+        g_sbp.rep_at = now + (first ? 450 : 110);
+    }
+    g_sbp.rdx = dx;
+    g_sbp.rdy = dy;
+    if ((k.b && !g_sbp.b_was) || (k.panel && !g_sbp.p_was)) {
+        sbp_close();
+    }
+    g_sbp.b_was = k.b;
+    g_sbp.p_was = k.panel;
+    const bool a = k.a;
+    const SbcBox *box = sbc_box(g_sbp.sel);
+    uint64_t press = 0;
+    if (a && box) {
+        if (box->input == ISB_PANEL) {
+            if (!g_sbp.a_was) {
+                sbp_close();
+            }
+        } else if (g_sbp.open) {
+            press = 1ull << box->input;
+        }
+    }
+    g_sbp.a_was = a;
+    return press;
+}
+
+/* Player p's Steel Battalion controller: its state from their devices, and
+ * the panel on the screen */
+static void sbc_update(int p, const bool *keys, SDL_Gamepad *pad, bool mouse)
+{
+    uint8_t sw, tuner;
+    int8_t gear;
+    if (nc_sbc_restored((unsigned)p, &sw, &gear, &tuner)) {
+        im_sbc_seed(p, sw, gear, tuner);    /* (a state loaded: where it had them) */
+    }
+    bool quiet = false;     /* the gamepad and keys the panel's */
+    uint64_t extra = 0;
+    if (g_sbp.player == p && g_sbp.open) {
+        extra = sbp_input(p, pad, keys, mouse);
+        quiet = true;
+    } else if (g_sbp.player == p && g_sbp.settle) {
+        const SbpKeys k = sbp_keys(p, pad, keys, mouse);
+        quiet = k.dx || k.dy || k.a || k.b || k.panel;
+        g_sbp.settle = quiet;
+    }
+    NcSbcState st;
+    uint64_t down;
+    im_read_sbc(&g_map, p, quiet ? NULL : keys, quiet ? NULL : pad, mouse, extra, &st, &down);
+    static uint64_t was[4];
+    if (!quiet && !g_sbp.open && ((down & ~was[p]) >> ISB_PANEL & 1)) {
+        g_sbp.open = true;
+        g_sbp.settle = false;
+        g_sbp.player = p;
+        g_sbp.a_was = g_sbp.b_was = g_sbp.p_was = true;   /* (the press that opened it) */
+        g_sbp.rdx = g_sbp.rdy = 0;
+        if (g_sbp.sel < 0) {
+            g_sbp.sel = sbc_box_of(ISB_HATCH);
+        }
+    }
+    was[p] = down;
+    nc_sbc_set((unsigned)p, &st);
+}
+
+/* ------------------------------------------------------------ the light gun */
+
+/* A port showing a light gun: where it points, and its inputs as bound
+ * (gun.pN, im_gun_inputs). The keyboard and mouse's player aims with the
+ * mouse, at the very spot of the frame under the pointer (its sight there
+ * instead of the pointer); the sight's inputs (a gamepad's right stick, I J
+ * K L) move it instead. Whichever of the two moved last aims. By default
+ * the mouse's left button or RT is the trigger, its right one or LT a shot
+ * off the screen (a reload). The sights are drawn over the game
+ * (gun_sights), a ring in the player's colour. */
+static SDL_Window *g_play_win;   /* the game's (ptr_hide) */
+static struct {
+    float mx, my;           /* the pointer over the game's window (its own coordinates); mx < 0 none */
+    bool moved;             /* it moved since the last update */
+    uint32_t buttons;       /* the mouse's buttons down there (SDL_BUTTON_MASK) */
+    uint64_t shot[6];       /* a click's press held for the game till then (ns), by button: a quick
+                             * click's down and up in one loop would be no shot at all */
+    bool mouse;             /* a gun follows the mouse now (gun_pointer) */
+    int mp;                 /* its port (gun_sights) */
+    bool stick[4];          /* each port's gun aimed with a gamepad's sight now */
+    bool off[4];            /* pointed off the screen */
+    float sx[4], sy[4];     /* that sight, -1..1 across the frame (y down) */
+    float push[4];          /* the sight's push at the last update (a push past a third takes the aim) */
+    bool reload[4];         /* the reload held at the last update */
+    uint64_t off_from[4], off_until[4];     /* its last press (ns), and its shot off the screen held till then */
+    uint64_t at[4];         /* its last update (ns): none 0 (gun_sights) */
+} g_gun = {.mx = -1.0f, .my = -1.0f};
+
+/* the pointer's spot on the whole frame, -1..1 each way (y down), past
+ * that over the bars beside it: false none (not over the window) */
+static bool gun_mouse_xy(float *x, float *y)
+{
+    float w = 0, h = 0;
+    if (g_frame && g_frame_hidden && hle_present_remote()) {
+        uint32_t cw = 0, ch = 0;
+        hle_present_remote_size(&cw, &ch);
+        w = (float)cw;
+        h = (float)ch;
+    } else if (g_play_win) {
+        int iw = 0, ih = 0;
+        SDL_GetWindowSize(g_play_win, &iw, &ih);
+        w = (float)iw;
+        h = (float)ih;
+    }
+    if (g_gun.mx < 0 || w <= 0 || h <= 0) {
+        return false;
+    }
+    float r[4];
+    hle_present_frame_rect(r);
+    if (r[2] <= r[0] || r[3] <= r[1]) {
+        return false;
+    }
+    *x = ((g_gun.mx + 0.5f) / w * 2.0f - 1.0f - r[0]) / (r[2] - r[0]) * 2.0f - 1.0f;
+    *y = ((g_gun.my + 0.5f) / h * 2.0f - 1.0f - r[1]) / (r[3] - r[1]) * 2.0f - 1.0f;
+    return true;
+}
+
+/* ... on the frame: false off it */
+static bool gun_mouse_at(float *x, float *y)
+{
+    return gun_mouse_xy(x, y) && *x >= -1.0f && *x <= 1.0f && *y >= -1.0f && *y <= 1.0f;
+}
+
+/* No pointer while the mouse aims, its sight instead (the run's own
+ * window, or the session's frame through frame_mouse_pump); xbased's arrow
+ * again after, hidden till the mouse moves */
+static void gun_pointer(bool on)
+{
+    if (on == g_gun.mouse) {
+        return;
+    }
+    g_gun.mouse = on;
+#ifndef XBASED_UWP
+    if (!on) {
+        ptr_install(g_play_win);
+    }
+    SDL_HideCursor();
+#endif
+}
+
+/* s: the port's report, made from the gun's inputs as bound. keys and
+ * mouse: the keyboard and mouse's player's; pad: its gamepad (a port with
+ * neither keys nor a gamepad has no sight of its own to move: the mouse's,
+ * while the window is in front, or none) */
+static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad, bool mouse)
+{
+    const uint64_t now = SDL_GetTicksNS();
+    const float dt = g_gun.at[p] ? fminf((float)(now - g_gun.at[p]) / 1e9f, 0.1f) : 0.0f;
+    /* the mouse's buttons down for it (a quick click's press kept a few frames) */
+    uint32_t mb = 0;
+    if (mouse) {
+        mb = g_gun.buttons;
+        for (int b = 1; b <= 5; b++) {
+            if (now < g_gun.shot[b]) {
+                mb |= SDL_BUTTON_MASK(b);
+            }
+        }
+    }
+    float v[IG_INPUTS];
+    im_gun_inputs(&g_map, p, keys, pad, mb, v);
+    /* the sight's inputs move it: slow near the middle for aiming, across
+     * the screen in about half a second pushed all the way */
+    const float vx = v[IG_AIM_RIGHT] - v[IG_AIM_LEFT], vy = v[IG_AIM_DOWN] - v[IG_AIM_UP];
+    const float m = fminf(1.0f, sqrtf(vx * vx + vy * vy));
+    const bool aims = pad != NULL || keys != NULL;
+    /* pushed past a third just now, not resting there (a stick or an axis
+     * held off its middle takes the aim from the mouse once, not each time) */
+    const bool pushed = m > 0.3f && g_gun.at[p] && g_gun.push[p] <= 0.3f;
+    g_gun.push[p] = m;
+    g_gun.at[p] = now;
+    float x = 0.0f, y = 0.0f;
+    const bool at_mouse = mouse && gun_mouse_at(&x, &y);
+    if (!aims) {
+        g_gun.stick[p] = false;
+    } else if (!mouse) {
+        g_gun.stick[p] = true;
+    } else if (g_gun.moved && g_gun.mx >= 0) {
+        g_gun.stick[p] = false;
+    } else if (pushed && !g_gun.stick[p]) {
+        g_gun.stick[p] = true;
+        if (at_mouse) {
+            g_gun.sx[p] = x;        /* from where the mouse was */
+            g_gun.sy[p] = y;
+        }
+    }
+    /* the reload: a shot off the screen, as a hand makes it, the gun pointed
+     * away first and the trigger pulled a moment after (a game reads where
+     * it points before the pull: both at once would be a shot at the
+     * screen), long enough for a quick tap's to reach the game */
+    const bool rl = v[IG_RELOAD] > 0.5f;
+    if (rl && !g_gun.reload[p]) {
+        g_gun.off_from[p] = now;
+        g_gun.off_until[p] = now + 150000000u;
+    }
+    g_gun.reload[p] = rl;
+    const bool off = rl || now < g_gun.off_until[p];
+    const bool fire = v[IG_TRIGGER] > 0.5f || (off && now - g_gun.off_from[p] >= 30000000u);
+    bool on;
+    if (g_gun.stick[p]) {
+        if (m > 0.1f) {
+            const float k = 4.0f * m;
+            g_gun.sx[p] = fmaxf(-1.0f, fminf(1.0f, g_gun.sx[p] + vx * k * dt));
+            g_gun.sy[p] = fmaxf(-1.0f, fminf(1.0f, g_gun.sy[p] + vy * k * dt));
+        }
+        x = g_gun.sx[p];
+        y = g_gun.sy[p];
+        on = true;
+    } else {
+        on = at_mouse;
+    }
+    on = on && !off;
+    g_gun.off[p] = off;
+    memset(s, 0, sizeof(*s));
+    s->analog[0] = fire ? 0xFF : 0;     /* a gun's trigger is its A (the XDK's XINPUT_GAMEPAD) */
+    static const int k_an[5] = {IG_B, IG_X, IG_Y, IG_BLACK, IG_WHITE};
+    for (int i = 0; i < 5; i++) {
+        s->analog[1 + i] = (uint8_t)lrintf(fminf(1.0f, v[k_an[i]]) * 255.0f);
+    }
+    static const struct {
+        int in;
+        uint16_t bit;
+    } k_bit[6] = {{IG_UP, NC_PAD_DPAD_UP},   {IG_DOWN, NC_PAD_DPAD_DOWN}, {IG_LEFT, NC_PAD_DPAD_LEFT},
+                  {IG_RIGHT, NC_PAD_DPAD_RIGHT}, {IG_START, NC_PAD_START},     {IG_BACK, NC_PAD_BACK}};
+    for (int i = 0; i < 6; i++) {
+        if (v[k_bit[i].in] > 0.5f) {
+            s->buttons |= k_bit[i].bit;
+        }
+    }
+    /* its thumbstick (sThumbRX, RY), as the left stick's settings have a stick */
+    float tx, ty;
+    im_stick(v[IG_TRIGHT] - v[IG_TLEFT], v[IG_TUP] - v[IG_TDOWN], g_map.deadzone[0], g_map.stick_antidz[0],
+             g_map.stick_range[0], g_map.stick_round[0], &tx, &ty);
+    s->rx = (int16_t)lrintf(fmaxf(-1.0f, fminf(1.0f, tx)) * 32767.0f);
+    s->ry = (int16_t)lrintf(fmaxf(-1.0f, fminf(1.0f, ty)) * 32767.0f);
+    if (on) {
+        s->buttons |= NC_PAD_GUN_ONSCREEN;
+        s->lx = (int16_t)lrintf(x * 32767.0f);
+        s->ly = (int16_t)lrintf(-y * 32767.0f);
+        if (!s->lx && !s->ly) {
+            s->lx = 1;          /* 0,0 is also a gun's "off the screen" */
+        }
+    }
+}
+
+/* The guns' sights over the game (overlay_tick): a ring in the player's
+ * colour, fainter off the screen; the mouse's where it is as this is drawn */
+static bool gun_sights(bool draw)
+{
+    /* green, red, yellow and blue, players 1 to 4 */
+    static const UiColor k_col[4] = {
+        {0x50, 0xE0, 0x50, 0xFF}, {0xF0, 0x40, 0x30, 0xFF}, {0xF8, 0xD0, 0x30, 0xFF}, {0x40, 0x90, 0xFF, 0xFF}};
+    const uint64_t now = SDL_GetTicksNS();
+    float r[4];
+    hle_present_frame_rect(r);
+    bool any = false;
+    for (int p = 0; p < 4; p++) {
+        /* (a port the game has: plugged in) */
+        if (!(g_pad_mask >> p & 1) || !g_gun.at[p] || now - g_gun.at[p] > 200000000u || r[2] <= r[0]) {
+            continue;
+        }
+        if (g_map.gun_sight < (g_gun.stick[p] ? 1 : 2)) {
+            continue;   /* (none, or the mouse's hidden: a real gun working as one) */
+        }
+        float x = g_gun.sx[p], y = g_gun.sy[p];
+        bool off = g_gun.off[p];
+        if (!g_gun.stick[p]) {
+            if (!g_gun.mouse || g_gun.mp != p || !gun_mouse_xy(&x, &y)) {
+                continue;
+            }
+            off |= x < -1.0f || x > 1.0f || y < -1.0f || y > 1.0f;  /* (over the bars beside the frame) */
+        }
+        any = true;
+        if (!draw) {
+            continue;
+        }
+        const float cx = ((r[0] + (x + 1.0f) * 0.5f * (r[2] - r[0])) + 1.0f) * 0.5f * ui_w();
+        const float cy = ((r[1] + (y + 1.0f) * 0.5f * (r[3] - r[1])) + 1.0f) * 0.5f * ui_h();
+        const float rad = fmaxf(9.0f, ui_h() * 0.018f), t = fmaxf(1.5f, rad * 0.16f);
+        const UiColor c = ui_alpha(k_col[p], off ? 0.35f : 0.95f);
+        const UiColor dark = {0, 0, 0, (uint8_t)(off ? 50 : 140)};
+        ui_ring(cx, cy, rad, rad, 0, t + 2.0f, dark);
+        ui_ring(cx, cy, rad, rad, 0, t, c);
+        ui_rect(cx - rad * 1.6f, cy - t / 2, rad * 0.9f, t, c);
+        ui_rect(cx + rad * 0.7f, cy - t / 2, rad * 0.9f, t, c);
+        ui_rect(cx - t / 2, cy - rad * 1.6f, t, rad * 0.9f, c);
+        ui_rect(cx - t / 2, cy + rad * 0.7f, t, rad * 0.9f, c);
+        ui_circle(cx, cy, t * 0.8f, c);
+    }
+    return any;
+}
+
+/* ------------------------------------------------------------ an arcade's cabinet */
+
+/* The cabinet's Test or Service button the in-game menu pressed, or the
+ * two: held a third of a second once the game runs again, long enough for
+ * the game's reads of its I/O board to see it */
+static struct {
+    bool on;
+    uint64_t until;     /* ns */
+} g_cab;
+
+static void cabinet_press(int act)
+{
+    g_cab.on = true;
+    g_cab.until = SDL_GetTicksNS() + 330000000ull;
+    if (act != DASH_INGAME_SERVICE) {
+        nc_jvs_set_test(true);
+    }
+    if (act != DASH_INGAME_TEST) {
+        nc_jvs_set_service(true);
+    }
+}
+
+void nc_win_cabinet_press(bool test)
+{
+    cabinet_press(test ? DASH_INGAME_TEST : DASH_INGAME_SERVICE);
+}
+
+/* Player 1's card, as the in-game menu's row says: put in the reader's slot
+ * (the game takes it when it wants one), or out of it and the machine */
+static void card_toggle(void)
+{
+    if (nc_card_inside()) {
+        nc_card_remove();
+    } else {
+        nc_card_insert();
+    }
+}
+
+void nc_win_card_toggle(void)
+{
+    card_toggle();
+}
+
+static void cabinet_tick(void)
+{
+    if (g_cab.on && SDL_GetTicksNS() >= g_cab.until) {
+        nc_jvs_set_test(false);
+        nc_jvs_set_service(false);
+        g_cab.on = false;
+    }
+}
+
 static void update_pads(bool focused)
 {
+    replug_tick();
+    cabinet_tick();
     const bool *keys = SDL_GetKeyboardState(NULL);
     static bool kept[SDL_SCANCODE_COUNT];
     if (g_hk_any_eaten) {
@@ -878,6 +1401,8 @@ static void update_pads(bool focused)
     /* the controllers another program's while the window is behind it,
      * when asked (pad.bgignore, #592): the game's at rest, no rumble */
     const bool pads = g_front || !g_map.bg_ignore;
+    bool sbc_seen = false, mouse_gun = false;
+    int forced_wk = -1;     /* the wheel a Chihiro game's motor drives */
     for (unsigned i = 0; i < 4; i++) {
         NcPadState s;
         memset(&s, 0, sizeof(s));
@@ -886,35 +1411,85 @@ static void update_pads(bool focused)
         const bool kb = focused && (g_map.device[i] == -1 || (i == 0 && g_map.device[i] == 0));
         ImPad m;
         im_mouse_buttons(g_mbuttons, g_mgrab);
-        im_read_mouse(&g_map, (int)i, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad, kb && i == 0 && g_mgrab,
-                      &m);
-        s.buttons = m.buttons;
-        memcpy(s.analog, m.analog, sizeof(s.analog));
-        s.lx = m.lx;
-        s.ly = m.ly;
-        s.rx = m.rx;
-        s.ry = m.ry;
-        if (i == 0) {
-            nc_auto_pad(&s);
+        /* a wheel, or the port showing one: the wheel's inputs (#556) */
+        const int wk = pads ? player_wheel((int)i) : -1;
+        const int kind = im_kind_of(g_map.kind[i], g_map.kind_global[i], (int)i, wk >= 0, g_title_id);
+        if (kind == IM_KIND_SBC) {
+            /* the Steel Battalion controller (#373) */
+            sbc_seen |= g_sbp.player == (int)i;
+            sbc_update((int)i, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad, kb && i == 0 && g_mgrab);
+            continue;
         }
-        /* toggled and held buttons (#543), on what the game would get */
-        m.buttons = s.buttons;
-        memcpy(m.analog, s.analog, sizeof(m.analog));
-        im_apply_modes(&g_map, (int)i, &m, SDL_GetTicks());
-        s.buttons = m.buttons;
-        memcpy(s.analog, m.analog, sizeof(s.analog));
+        if (kind == IM_KIND_GUN) {
+            /* a light gun: its own inputs */
+            gun_update((int)i, &s, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad, kb);
+            if (i == 0) {
+                nc_auto_pad(&s);
+            }
+            if (kb && g_gun.mx >= 0 && !g_gun.stick[i] && !mouse_gun) {
+                mouse_gun = true;
+                g_gun.mp = (int)i;
+            }
+        } else {
+            if (wk >= 0 || kind == IM_KIND_WHEEL) {
+                im_read_wheel(&g_map, (int)i, wk, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad,
+                              kb && i == 0 && g_mgrab, &m);
+            } else {
+                im_read_mouse(&g_map, (int)i, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad,
+                              kb && i == 0 && g_mgrab, &m);
+            }
+            s.buttons = m.buttons;
+            memcpy(s.analog, m.analog, sizeof(s.analog));
+            s.lx = m.lx;
+            s.ly = m.ly;
+            s.rx = m.rx;
+            s.ry = m.ry;
+            if (i == 0) {
+                nc_auto_pad(&s);
+            }
+            /* toggled and held buttons (#543), on what the game would get */
+            m.buttons = s.buttons;
+            memcpy(m.analog, s.analog, sizeof(m.analog));
+            im_apply_modes(&g_map, (int)i, &m, SDL_GetTicks());
+            s.buttons = m.buttons;
+            memcpy(s.analog, m.analog, sizeof(s.analog));
+        }
         nc_pad_set(i, &s);
         uint16_t l = 0, r = 0;
         nc_pad_rumble(i, &l, &r);
         l = pads ? im_rumble(&g_map, l) : 0;   /* at the strength set (#543) */
         r = pads ? im_rumble(&g_map, r) : 0;
+        /* player 1's wheel with force feedback: a Chihiro game's motor
+         * turns it, at the rumble's strength (its shakes come with it) */
+        bool forced = false;
+        if (i == 0 && wk >= 0) {
+            NcWheelForce f;
+            nc_wheel_force(&f);
+            const float gain = (float)im_rumble(&g_map, 32768) / 32768.0f;
+            forced = wh_force(wk, f.on && gain > 0 ? &f : NULL, gain);
+            forced_wk = forced ? wk : -1;
+        }
         SDL_Gamepad *rp = pad ? pad : player_pad((int)i);
-        if (rp && (l != g_rumble[i][0] || r != g_rumble[i][1])) {
-            SDL_RumbleGamepad(rp, l, r, l || r ? 1000 : 0);
+        if ((rp || (wk >= 0 && !forced)) && (l != g_rumble[i][0] || r != g_rumble[i][1])) {
+            if (rp) {
+                SDL_RumbleGamepad(rp, l, r, l || r ? 1000 : 0);
+            } else {
+                SDL_RumbleJoystick(wh_joystick(wk), l, r, l || r ? 1000 : 0);    /* (a wheel that has it) */
+            }
             g_rumble[i][0] = l;
             g_rumble[i][1] = r;
         }
     }
+    for (int k = 0; k < wh_count(); k++) {
+        if (k != forced_wk) {
+            wh_force(k, NULL, 0);   /* (at rest: not player 1's, the game's motor stopped) */
+        }
+    }
+    if (!sbc_seen) {
+        g_sbp.open = g_sbp.settle = false;  /* (its port isn't one any more) */
+    }
+    gun_pointer(mouse_gun);
+    g_gun.moved = false;
 }
 
 /* ------------------------------------------------------------ states */
@@ -1210,6 +1785,7 @@ static double g_boot_t0;
 static bool g_ov_up;            /* an overlay of the window loop's is set */
 static char g_notice[200];
 static double g_notice_t0;
+static bool g_notice_held;      /* the notice stays up (the drive's disc out) */
 static char g_notice_file[MAX_PATH + 160];  /* shown once this is written (a picture) */
 #ifdef _WIN32
 static HANDLE g_ready_ev;       /* the run before this one waits on it (run_again) */
@@ -1330,21 +1906,18 @@ static void frame_mouse_pump(void)
         }
         SDL_PushEvent(&e);
     }
-    hle_present_remote_cursor(SDL_CursorVisible());
+    hle_present_remote_cursor(!g_gun.mouse && SDL_CursorVisible());     /* (aiming: its sight instead) */
 }
 
 /* The pointer over the game: hidden, shown as the mouse moves (2 pixels in
  * all) or clicks, hidden again after 3 still seconds, as the dashboard's */
 static double g_play_ptr_at;    /* when it showed; 0 hidden */
 static float g_play_moved;
-#ifdef XBASED_UWP
-static SDL_Window *g_play_win;   /* the game's (ptr_hide) */
-#endif
 
 static void play_pointer(float moved)
 {
-    if (g_mgrab) {
-        return;         /* the mouse held for the game: no pointer */
+    if (g_mgrab || g_gun.mouse) {
+        return;         /* the mouse held for the game, or aiming a light gun (its sight): no pointer */
     }
     g_play_moved += moved;
     if (g_play_moved < 2) {
@@ -1359,6 +1932,9 @@ static void play_pointer(float moved)
 
 static void play_pointer_tick(void)
 {
+    if (g_gun.mouse) {
+        return;
+    }
     if (g_play_ptr_at > 0 && SDL_GetTicks() / 1000.0 - g_play_ptr_at > 3) {
 #ifdef XBASED_UWP
         ptr_hide(g_play_win);
@@ -1554,6 +2130,24 @@ static void overlay_tick(void)
             }
         }
     }
+    if (g_sbp.open) {
+        /* the Steel Battalion controller's panel (#373), the game going on under it */
+        uint8_t lights[NC_SBC_LIGHTS], sw;
+        int gear, tuner;
+        nc_sbc_lights((unsigned)g_sbp.player, lights);
+        im_sbc_status(g_sbp.player, &sw, &gear, &tuner);
+        ui_begin();
+        const float w = fminf(ui_w() * 0.94f, ui_h() * 0.78f / 0.6f), h = w * 0.6f;
+        const float x = (ui_w() - w) / 2, y = (ui_h() - h) / 2 - 18;
+        sbc_draw(x, y, w, 1.0f, g_sbp.sel, lights, NULL, sw, gear, tuner);
+        ui_text_fit(ui_w() / 2, y + h + 18, T(S_SB_HINT), 18, UI_FONT_REGULAR, UI_GREEN_HI, UI_ALIGN_CENTER, w);
+        ui_overlay_submit(false);
+        g_ov_up = true;
+        return;
+    }
+    if (g_notice_held && g_notice[0] && g_notice_t0 > 0 && now - g_notice_t0 > 1.0) {
+        g_notice_t0 = now - 1.0;
+    }
     if (g_notice[0] && g_notice_t0 > 0 && now - g_notice_t0 < 2.4) {
         const float t = (float)(now - g_notice_t0);
         const float a = t < 0.15f ? t / 0.15f : t > 2.0f ? (2.4f - t) / 0.4f : 1.0f;
@@ -1565,12 +2159,21 @@ static void overlay_tick(void)
         ui_round_outline(x, y, w, 46, 23, 1.5f, ui_alpha(UI_GREEN, 0.7f));
         ui_glow(x + 24, y + 23, 14, ui_alpha(UI_GREEN, 0.8f));
         ui_text(x + 40, y + 10, g_notice, sz, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_LEFT);
+        ui_set_alpha(1.0f);
+        gun_sights(true);
         ui_overlay_submit(false);
         g_ov_up = true;
         return;
     }
     if (g_notice[0] && g_notice_t0 > 0) {
         g_notice[0] = 0;
+    }
+    if (gun_sights(false)) {
+        ui_begin();
+        gun_sights(true);
+        ui_overlay_submit(false);
+        g_ov_up = true;
+        return;
     }
     if (g_ov_up) {
         ui_overlay_off();
@@ -1710,6 +2313,9 @@ static void live_read(const Config *global, const Config *game, int *aniso, int 
     *devtime = atoi(dt && dt[0] ? dt : nc_io_title_disc_fast(g_title_id) ? "0" : cfg_eff(global, NULL, "devtime", "2"))
                    ? 2
                    : 0;
+    if (g_real_drive) {
+        *devtime = 0;   /* the drive's own time (#606) */
+    }
     const char *mf = cfg_eff(global, game, "maxfps", "refresh");
     *maxfps = !strcmp(mf, "refresh") ? -1 : atoi(mf);
     *scale = atoi(cfg_eff(global, game, "scale", "1"));
@@ -2075,15 +2681,19 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         return;
     }
     pause_core(true);
-    nc_audio_set_paused(true);
+    audio_pause(true);
     mouse_hold(false);      /* the menu's pointer */
+    gun_pointer(false);
+    g_gun.buttons = 0;
+    memset(g_gun.shot, 0, sizeof(g_gun.shot));
     int slot = 0;
     const char *title = strrchr(g_disc, '\\');
     if (ov_ok()) {
         ui_overlay_off();
         g_ov_up = false;
         g_notice[0] = 0;
-        const int act = dash_ingame(win, g_key, title ? title + 1 : g_disc, NULL, &slot, live_cfg);
+        const int act = dash_ingame(win, g_key, g_drive_title[0] ? g_drive_title : title ? title + 1 : g_disc, NULL,
+                                    &slot, live_cfg);
         pads_resync();
         play_pointer_off();
         nc_auto_resync();
@@ -2102,7 +2712,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         ui_overlay_off();
         g_ov_up = false;
         pause_core(*paused || minimized);
-        nc_audio_set_paused(*paused || minimized);
+        audio_pause(*paused || minimized);
         char path[MAX_PATH + 64];
         snprintf(path, sizeof(path), "%s", cfg_global_path());
         Config global, game;
@@ -2116,6 +2726,10 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
             save_state(slot);
         } else if (act == DASH_INGAME_LOAD) {
             load_state(slot);
+        } else if (act == DASH_INGAME_TEST || act == DASH_INGAME_SERVICE || act == DASH_INGAME_TEST_SERVICE) {
+            cabinet_press(act);
+        } else if (act == DASH_INGAME_CARD) {
+            card_toggle();
         }
         live_reload(&global, &game);
         return;
@@ -2144,7 +2758,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     SDL_Delay(50);
     nc_present_frame(&g_nw);
     pause_core(*paused || minimized);
-    nc_audio_set_paused(*paused || minimized);
+    audio_pause(*paused || minimized);
     char path[MAX_PATH + 64];
     snprintf(path, sizeof(path), "%s", cfg_global_path());
     Config global, game;
@@ -2163,6 +2777,14 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         break;
     case DASH_INGAME_RESTART:
         run_again(NULL, false);
+        break;
+    case DASH_INGAME_TEST:
+    case DASH_INGAME_SERVICE:
+    case DASH_INGAME_TEST_SERVICE:
+        cabinet_press(act);
+        break;
+    case DASH_INGAME_CARD:
+        card_toggle();
         break;
     default:
         break;
@@ -2431,7 +3053,7 @@ static void hotkey_do(SDL_Window *win, int h, bool down, int slot, bool *paused,
     case IM_HK_PAUSE:
         *paused = !*paused;
         pause_core(*paused || minimized);
-        nc_audio_set_paused(*paused || minimized);
+        audio_pause(*paused || minimized);
         nc_log("xbased-app", "%s", *paused ? "paused" : "resumed");
         break;
     case IM_HK_SAVE:
@@ -2820,7 +3442,28 @@ int main(int argc, char *argv[])
                 snprintf(g_disc, sizeof(g_disc), "%s", img);
             }
         }
+        char drive[1024];
+        bool drive_ok = true;
+        if (nc_gdox_marker_id(g_disc, drive, sizeof(drive))) {
+            /* the disc in a drive (#606): opened once for the whole run,
+             * every opening of the disc after sharing it (core/gdox_image.h) */
+            g_real_drive = true;
+            g_drive_fd = open(g_disc, O_RDONLY | O_BINARY);
+            drive_ok = g_drive_fd >= 0 && nc_gdox_attach(g_drive_fd);
+        }
         game_options(g_disc);
+        if (g_real_drive) {
+            if (!drive_ok) {
+                char why[400], msg[600];
+                nc_gdox_last_error(why, sizeof(why));
+                nc_log("xbased-app", "the drive's disc can't be opened: %s", why[0] ? why : "-");
+                snprintf(msg, sizeof(msg), "%s%s%s", T(S_DRIVE_FAILED), why[0] ? "\n\n" : "", why);
+                fatal_box("xbased", msg);
+                return 1;
+            }
+            dash_set_real_drive(true);
+            nc_log("xbased-app", "disc: the one in the drive %s", drive);
+        }
         /* an extracted game: its folder (or default.xbe) read as the disc it makes */
         char xbe[MAX_PATH * 2];
         g_disc_fd = open(nc_fold_xbe_path(g_disc, xbe, sizeof(xbe)) ? xbe : g_disc, O_RDONLY | O_BINARY);
@@ -2991,7 +3634,8 @@ int main(int argc, char *argv[])
     const char *title2 = strrchr(g_disc, '/');
     title = title2 > title ? title2 : title;
     char wtitle[512];
-    snprintf(wtitle, sizeof(wtitle), "xbased - %s", xbox_dash ? "Xbox Dashboard" : title ? title + 1 : g_disc);
+    snprintf(wtitle, sizeof(wtitle), "xbased - %s",
+             xbox_dash ? "Xbox Dashboard" : g_drive_title[0] ? g_drive_title : title ? title + 1 : g_disc);
 #ifdef _WIN32
     const SDL_WindowFlags vk_flag = 0;            /* the presenter makes its own Win32 surface */
 #else
@@ -3054,8 +3698,8 @@ int main(int argc, char *argv[])
         SDL_ShowWindow(win);
     }
     ptr_install(win);   /* xbased's pointer (pointer.h) */
-#ifdef XBASED_UWP
     g_play_win = win;
+#ifdef XBASED_UWP
     ptr_hide(win);      /* the game doesn't use the mouse; it shows as the mouse moves (play_pointer) */
     SDL_PropertiesID props = SDL_GetWindowProperties(win);
 #ifdef XBASED_UWP
@@ -3128,6 +3772,7 @@ int main(int argc, char *argv[])
         pads_resync();  /* the controllers the dashboard had: their events taken there */
     }
 #endif
+    wh_sync();          /* the wheels there already: each port's kind from the start (#556) */
     pads_changed();
 
     pthread_attr_t attr;
@@ -3259,6 +3904,9 @@ int main(int argc, char *argv[])
             case SDL_EVENT_GAMEPAD_REMOVED:
                 pad_removed(ev.gdevice.which);
                 break;
+            case SDL_EVENT_JOYSTICK_REMOVED:
+                wheels_changed();
+                break;
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 g_nw.width = ev.window.data1;
                 g_nw.height = ev.window.data2;
@@ -3267,20 +3915,36 @@ int main(int argc, char *argv[])
             case SDL_EVENT_WINDOW_RESTORED:
                 minimized = ev.type == SDL_EVENT_WINDOW_MINIMIZED;
                 pause_core(paused || minimized);
-                nc_audio_set_paused(paused || minimized);
+                audio_pause(paused || minimized);
                 break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 focused = ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED;   /* (run_front, below) */
                 mods_released();
+                g_gun.buttons = 0;
+                memset(g_gun.shot, 0, sizeof(g_gun.shot));
+                break;
+            case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+                g_gun.mx = g_gun.my = -1.0f;
                 break;
             case SDL_EVENT_MOUSE_MOTION:
+                g_gun.mx = ev.motion.x;     /* (a light gun's aim) */
+                g_gun.my = ev.motion.y;
+                g_gun.moved |= ev.motion.xrel != 0 || ev.motion.yrel != 0;
                 if (g_mgrab && SDL_GetWindowRelativeMouseMode(win)) {
                     im_mouse_move(ev.motion.xrel, ev.motion.yrel);  /* its own window's relative mode */
                 }
                 play_pointer(fabsf(ev.motion.xrel) + fabsf(ev.motion.yrel));
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (g_gun.mouse && !paused) {
+                    g_gun.buttons |= SDL_BUTTON_MASK(ev.button.button);     /* a light gun's trigger */
+                    if (ev.button.button >= 1 && ev.button.button <= 5) {
+                        /* a few of the game's frames at least */
+                        g_gun.shot[ev.button.button] = SDL_GetTicksNS() + 80000000u;
+                    }
+                    break;
+                }
                 if (g_mgrab) {
                     g_mbuttons |= SDL_BUTTON_MASK(ev.button.button);
                 } else if (g_map.mouse_stick && g_front && !paused) {
@@ -3292,6 +3956,7 @@ int main(int argc, char *argv[])
                 break;
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 g_mbuttons &= ~SDL_BUTTON_MASK(ev.button.button);
+                g_gun.buttons &= ~SDL_BUTTON_MASK(ev.button.button);
                 break;
             default:
                 break;
@@ -3344,7 +4009,7 @@ int main(int argc, char *argv[])
         if (!told && nc_hle_fatal_kind() == NC_FATAL_DRIVER) {
             told = true;
             pause_core(true);           /* (its sound went on under the box, #378) */
-            nc_audio_set_paused(true);
+            audio_pause(true);
             fatal_box("xbased", nc_hle_fatal());
             break;
         }
@@ -3398,12 +4063,24 @@ int main(int argc, char *argv[])
             raised = true;
             nc_frame_raise(g_frame, win);   /* over the run before's, which goes next */
         }
+        if (g_real_drive && nc_gdox_waiting() != g_disc_out) {
+            /* the drive's disc taken out: the game held, a note up, until
+             * the same disc is back (core/gdox_image.c waits for it) */
+            g_disc_out = !g_disc_out;
+            g_notice_held = g_disc_out;
+            if (g_disc_out) {
+                notice(T(S_INSERT_DISC), NULL);
+            }
+            nc_log("xbased-app", "the drive's disc %s", g_disc_out ? "taken out: the game held" : "back");
+            pause_core(paused || minimized);
+            audio_pause(paused || minimized);
+        }
         if (g_frame) {
             const bool m = nc_frame_minimized(g_frame);
             if (m != minimized) {
                 minimized = m;      /* a child window hears nothing of its frame's minimizing */
                 pause_core(paused || minimized);
-                nc_audio_set_paused(paused || minimized);
+                audio_pause(paused || minimized);
             }
         }
 #ifndef _WIN32

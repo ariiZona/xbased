@@ -21,6 +21,7 @@ static struct {
     char pub[64];       /* a publisher ("" any; "?" an unknown one) */
     int year;           /* 0 any, -1 unknown */
     int region;         /* 0 any, else the region's bit (1 NTSC-U, 2 NTSC-J, 4 PAL) */
+    int sys;            /* 0 any, 1 the Xbox's games, 2 the Chihiro's (arcade) */
     bool editing;       /* typing the search */
     int kx, ky;         /* the on-screen keyboard's key */
     const LibGame *last;    /* the last played, in the last list */
@@ -105,6 +106,9 @@ static bool matches(const LibGame *g)
         return false;
     }
     if (F.region && !(g->g.regions & (unsigned)F.region)) {
+        return false;
+    }
+    if (F.sys && xd_is_arcade(&g->g) != (F.sys == 2)) {
         return false;
     }
     if (!F.q[0]) {
@@ -252,6 +256,11 @@ static const char *region_name(int r)
     return r == 1 ? "NTSC-U" : r == 2 ? "NTSC-J" : r == 4 ? "PAL" : T(S_ALL);
 }
 
+static const char *system_name(int s)
+{
+    return s == 1 ? "Xbox" : s == 2 ? T(S_SYSTEM_ARCADE) : T(S_ALL);
+}
+
 const char *dash_find_desc(void)
 {
     static char b[200];
@@ -271,7 +280,10 @@ const char *dash_find_desc(void)
         }
     }
     if (F.region && o < sizeof(b)) {
-        snprintf(b + o, sizeof(b) - o, "%s%s", o ? " · " : "", region_name(F.region));
+        o += (size_t)snprintf(b + o, sizeof(b) - o, "%s%s", o ? " · " : "", region_name(F.region));
+    }
+    if (F.sys && o < sizeof(b)) {
+        snprintf(b + o, sizeof(b) - o, "%s%s", o ? " · " : "", system_name(F.sys));
     }
     return b;
 }
@@ -593,7 +605,7 @@ void dash_find_open(bool typing)
 static void clear_all(void)
 {
     F.q[0] = F.pub[0] = 0;
-    F.year = F.region = 0;
+    F.year = F.region = F.sys = 0;
 }
 
 void dash_find_clear(void)
@@ -643,6 +655,27 @@ void scr_find(void)
         edit(true);
     }
     int delta = 0;
+    /* a system: the Xbox's games or the Chihiro's, a row only when the
+     * library has both */
+    {
+        static LibGame *all[MAX_LIST];
+        const int na = lib_list(all, MAX_LIST);
+        int arc = 0;
+        for (int i = 0; i < na; i++) {
+            arc += xd_is_arcade(&all[i]->g);
+        }
+        if (arc && arc < na) {
+            if (list_row(&l, T(S_SYSTEM), system_name(F.sys), &delta)) {
+                delta = 1;
+            }
+            if (delta) {
+                F.sys = (F.sys + delta + 3) % 3;
+            }
+            delta = 0;
+        } else {
+            F.sys = 0;
+        }
+    }
     /* a publisher */
     const char *pubs[128];
     const int np = publishers(pubs, 128);

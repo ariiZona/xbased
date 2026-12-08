@@ -228,8 +228,12 @@ void hle_kelvin_state(HleCmdState *st)
         rs[RS_FRONTFACE] = ff;
         rs[RS_CULLMODE] = !R(0x0308) ? 0 : R(0x039C) == 0x404 ? ff : (ff ^ 1);
     }
-    if (W(0x029C)) {                    /* 0x100: an _ABS mode (0x802 .. 0x804) */
-        uint32_t m = R(0x029C);
+    if (W(0x029C) || W(0x09C0) || W(0x09C4)) {
+        /* 0x100: an _ABS mode (0x802 .. 0x804). Never pushed: the NV2A's
+         * own, CONTROL_3's fog mode field at 0, linear. Whiplash pushes only
+         * a linear fog's parameters (10000 .. 95000), its D3D leaving the
+         * mode as it is; taken as no table, its far sky got no fog (#531). */
+        uint32_t m = W(0x029C) ? R(0x029C) : 0x2601;
         rs[RS_FOGTABLEMODE] = (m == 0x2601 || m == 0x804 ? 3 : m == 0x801 || m == 0x803 ? 2 : 1) |
                               (m >= 0x802 && m <= 0x804 ? 0x100 : 0);
     }

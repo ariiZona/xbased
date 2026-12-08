@@ -1,5 +1,52 @@
 # xbased changelog
 
+## 1.3.0 (2026-12)
+
+### New
+- Sega Chihiro arcade games (#464). The House of the Dead III, Crazy
+  Taxi High Roller, Virtua Cop 3, OutRun 2, OutRun 2 Special Tours, Ollie
+  King, Wangan Midnight Maximum Tune, Maximum Tune 2 and Ghost Squad play
+  in xbased. A GD-ROM dump (cue, gdi or CHD) needs the game's MAME zip
+  beside it, where its key is, and an extracted game folder plays as it
+  is. They show up in Games with an arcade look of their own, run on free
+  play, and Back puts in a coin. Test and Service are in the game menu,
+  Maximum Tune's cards are kept as files, and savestates work as in any
+  Xbox game.
+- Steering wheels (#556). Any wheel your PC sees can be a player's
+  controller, with its own page in Controls for the buttons, the pedals
+  and how far it turns. The Chihiro racers drive a force feedback wheel,
+  and their bumps and crashes reach a controller's rumble too.
+- What the console sees in each port, in Controls (#556). Every port can
+  have a controller, a steering wheel, a light gun or a Steel Battalion
+  controller plugged in, for all games or for one, and Automatic picks
+  the right one for the games that need it.
+- Light guns (#485, #626). The House of the Dead III and the Chihiro gun
+  games get one on their own. The mouse aims right where you point and
+  its right button shoots off the screen to reload. With a controller the
+  right stick moves a sight in the player's colour and RT fires. The
+  light gun has its own controls page, and the sight can be hidden.
+- Steel Battalion's big controller (#373). Back shows its panel on screen
+  with every switch and light, and the keyboard and the controller cover
+  the rest. Its page in Controls lists all of its inputs.
+- Original discs in a compatible PC drive (#606, experimental). With a
+  drive that GDOX supports, your disc shows up first in Games, ready to
+  play from the drive or to copy as an XISO into a games folder.
+- A game's settings have a Controls tab with everything about that
+  game's controls, and the game menu lists only that game's settings.
+
+### Fixes
+- Azurik went black after New Game with AMD's own Vulkan driver on
+  Windows (#548). The driver crashed building the shaders that draw while
+  the exact ones compile. Those are now built whole on AMD's drivers.
+- The sky in Whiplash's first cutscene came out deep blue, with a white
+  glow at the top (#531). The game sets its fog's range without choosing
+  a fog mode, and the console takes that as linear fog. xbased does too
+  now.
+- Halo's menu text had straight lines round its letters at a higher
+  render scale.
+- Homebrew built with nxdk starts again and powers off when it ends.
+- A disc that can't be read no longer leaves a games/.ini file behind.
+
 ## 1.2.36 (2026-12)
 
 ### New

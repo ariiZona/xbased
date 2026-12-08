@@ -11,6 +11,8 @@
 #include "native/app/ui/config.h"
 #include "native/app/ui/ui.h"
 #include "native/core/fold_image.h"
+#include "native/arcade/gdrom.h"
+#include "native/arcade/pic.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -78,6 +80,14 @@ static bool is_image_name(const char *name)
     const char *dot = strrchr(name, '.');
     return dot && (!SDL_strcasecmp(dot, ".iso") || !SDL_strcasecmp(dot, ".xiso") || !SDL_strcasecmp(dot, ".cci") ||
                    !SDL_strcasecmp(dot, ".chd"));
+}
+
+/* a GD-ROM's list of its tracks (a Chihiro game's, native/arcade): a small
+ * file, its tracks beside it */
+static bool is_list_name(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && (!SDL_strcasecmp(dot, ".cue") || !SDL_strcasecmp(dot, ".gdi"));
 }
 
 /* An extracted game's folder: a default.xbe in it (#214), any spelling (#594) */
@@ -597,6 +607,9 @@ static bool same_disc(const LibGame *a, const LibGame *b)
 
 static bool better(const LibGame *a, const LibGame *b)
 {
+    if (lib_locked(a) != lib_locked(b)) {
+        return !lib_locked(a);  /* a Chihiro game's copy with its MAME file beside it */
+    }
     return a->g.size != b->g.size ? a->g.size < b->g.size : strcmp(a->g.path, b->g.path) < 0;
 }
 
@@ -823,6 +836,50 @@ static bool scan_stopped(void)
     return SDL_GetAtomicInt(&L.stop) || SDL_GetAtomicInt(&L.restart);
 }
 
+/* a Chihiro game's disc at path: 1 + nc_arc_key's (a MAME file put beside
+ * it or taken away since, whatever the disc); an extracted game's folder
+ * holds its files as they are, with no key to look for */
+static uint8_t arc_key_state(const char *path)
+{
+    SDL_PathInfo pi;
+    if (SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) {
+        return 1 + NC_ARC_KEY_OK;
+    }
+    NcGdrom *d = nc_gdrom_open(path);
+    if (!d) {
+        return 1 + NC_ARC_KEY_NONE;
+    }
+    NcArcKey k;
+    const int r = nc_arc_key(path, d, &k);
+    nc_gdrom_close(d);
+    return (uint8_t)(1 + r);
+}
+
+/* g's key state now k: the copy shown of a game is the one that has it */
+static void arc_key_set(LibGame *g, uint8_t k)
+{
+    if (g->arc_key != k) {
+        SDL_LockMutex(L.mu);
+        g->arc_key = k;
+        dedupe(g);
+        SDL_UnlockMutex(L.mu);
+    }
+}
+
+int lib_arc_key(LibGame *g)
+{
+    if (!xd_is_arcade(&g->g)) {
+        return NC_ARC_KEY_OK;
+    }
+    arc_key_set(g, arc_key_state(g->g.path));
+    return g->arc_key - 1;
+}
+
+bool lib_locked(const LibGame *g)
+{
+    return xd_is_arcade(&g->g) && g->arc_key && g->arc_key != 1 + NC_ARC_KEY_OK;
+}
+
 static void add_game(const char *path, const SDL_PathInfo *pi)
 {
     SDL_LockMutex(L.mu);
@@ -833,7 +890,11 @@ static void add_game(const char *path, const SDL_PathInfo *pi)
             e->gone = false;
             dedupe(e);
         }
+        const bool arc = xd_is_arcade(&e->g);
         SDL_UnlockMutex(L.mu);
+        if (arc) {
+            arc_key_set(e, arc_key_state(path));    /* (its entry stays: library.h) */
+        }
         return;
     }
     const bool full = !e && L.n >= MAX_GAMES;
@@ -844,6 +905,19 @@ static void add_game(const char *path, const SDL_PathInfo *pi)
     /* new, or changed since: read */
     XdGame g;
     xd_read_game(path, &g);
+    if (g.foreign) {
+        /* another machine's disc (a CD's .cue): not listed (one that was
+         * a game's before, replaced by it, leaves) */
+        SDL_LockMutex(L.mu);
+        if (e) {
+            e->gone = e->replaced = true;
+            e->dup = false;
+            dedupe(e);
+        }
+        SDL_UnlockMutex(L.mu);
+        return;
+    }
+    const uint8_t arc_key = xd_is_arcade(&g) ? arc_key_state(path) : 0;
     if (g.icon) {
         char ip[1200];
         icon_path(&g, ip, sizeof(ip));
@@ -859,6 +933,7 @@ static void add_game(const char *path, const SDL_PathInfo *pi)
             return;
         }
         e->g = g;
+        e->arc_key = arc_key;
         e->mtime = pi->modify_time;
         e->seen = L.pass;
         custom_apply(e);
@@ -873,6 +948,7 @@ static void add_game(const char *path, const SDL_PathInfo *pi)
             return;
         }
         n->g = g;
+        n->arc_key = arc_key;
         n->mtime = pi->modify_time;
         n->seen = L.pass;
         custom_apply(n);
@@ -947,7 +1023,8 @@ static void scan_dir(const char *dir, int depth)
             add_game(p, &pi);       /* an extracted game: the folder is the disc */
         } else if (pi.type == SDL_PATHTYPE_DIRECTORY) {
             scan_dir(p, depth + 1);
-        } else if (pi.type == SDL_PATHTYPE_FILE && is_image_name(names[i]) && pi.size > 1 << 20 &&
+        } else if (pi.type == SDL_PATHTYPE_FILE &&
+                   ((is_image_name(names[i]) && pi.size > 1 << 20) || is_list_name(names[i])) &&
                    strlen(p) < sizeof(((XdGame *)0)->path) - 1) {
             add_game(p, &pi);
         }
@@ -1158,6 +1235,9 @@ static const struct {
 
 const char *lib_publisher(const LibGame *g)
 {
+    if (xd_is_arcade(&g->g)) {
+        return "Sega Chihiro";  /* the machine, as the footer says it: "Sega Chihiro · 2003" */
+    }
     const char c[3] = {(char)(g->g.title_id >> 24), (char)(g->g.title_id >> 16), 0};
     for (size_t i = 0; i < sizeof(k_publishers) / sizeof(k_publishers[0]); i++) {
         if (!strcmp(k_publishers[i].code, c)) {
@@ -2138,6 +2218,12 @@ static int fetch_thread(void *arg)
 #else
         SDL_UnlockMutex(L.mu);
 #endif
+        if (xd_is_arcade(&g->g)) {
+            /* an arcade game: the Xbox list's boxes aren't its (OutRun 2's
+             * is its Xbox port's) */
+            fetch_ended(g, LIB_COVER_NONE);
+            continue;
+        }
         snprintf(L.status, sizeof(L.status), "%s (%d)", g->g.title, left + 1);
         SDL_LockMutex(L.names_mu);
         const bool have = names_load();
@@ -2196,8 +2282,35 @@ void lib_fetch_cover(LibGame *g)
             L.queue[L.nq++] = g;
         }
     }
+    if (g->loose && L.nq < MAX_GAMES) {
+        L.queue[L.nq++] = g;    /* (the disc in a drive's: not in the list) */
+    }
     SDL_UnlockMutex(L.mu);
     fetch_start();
+}
+
+void lib_adopt(LibGame *g, bool fetch)
+{
+    g->loose = true;
+    if (!g->g.title_id) {
+        return;
+    }
+    char p[1200];
+    if (g->g.icon) {
+        icon_path(&g->g, p, sizeof(p));
+        if (!SDL_GetPathInfo(p, NULL)) {
+            stbi_write_png(p, g->g.icon_w, g->g.icon_h, 4, g->g.icon, g->g.icon_w * 4);
+        }
+    }
+    cover_path(&g->g, p, sizeof(p));
+    if (fetch && !SDL_GetPathInfo(p, NULL)) {
+        SDL_LockMutex(L.mu);
+        if (L.nq < MAX_GAMES) {
+            L.queue[L.nq++] = g;
+        }
+        SDL_UnlockMutex(L.mu);
+        fetch_start();
+    }
 }
 
 /* ------------------------------------------------------------ the cover picker

@@ -1291,12 +1291,18 @@ static void grab_sync(void)
     grab_set(g_sh && g_sh->grab && g_presenting && GetForegroundWindow() == g_fw && !IsIconic(g_fw));
 }
 
+/* 0 none, 1 the arrow (the run's g_sh->cursor) */
 static int cursor_want(void)
 {
     if (g_grabbed) {
         return 0;
     }
-    return !g_presenting || (g_sh && g_sh->cursor);
+    return !g_presenting ? 1 : g_sh ? (int)g_sh->cursor : 0;
+}
+
+static HCURSOR cursor_of(int want)
+{
+    return want ? arrow() : NULL;
 }
 
 static void cursor_sync(void)
@@ -1307,7 +1313,7 @@ static void cursor_sync(void)
         SendMessageW(g_fw, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) != HTCLIENT) {
         return;
     }
-    SetCursor(want ? arrow() : NULL);
+    SetCursor(cursor_of(want));
     g_cursor_set = want;
 }
 
@@ -1346,7 +1352,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SETCURSOR:
         if (LOWORD(l) == HTCLIENT) {
             g_cursor_set = cursor_want();
-            SetCursor(g_cursor_set ? arrow() : NULL);
+            SetCursor(cursor_of(g_cursor_set));
             return TRUE;
         }
         g_cursor_set = -1;      /* over the frame's edges */

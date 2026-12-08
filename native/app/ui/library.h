@@ -37,6 +37,8 @@ typedef struct LibGame {
     bool fetch_if_none;     /* queued by lib_fetch_all_covers: fetched only if there's no cover yet */
 #endif
     unsigned seen;          /* the scan pass that found it last */
+    bool loose;             /* not the library's: the disc in a drive (dash_disc.c), lib_adopt's */
+    uint8_t arc_key;        /* a Chihiro game's key: 0 not looked for yet, else 1 + nc_arc_key's (native/arcade/pic.h) */
 } LibGame;
 
 /* Scans the folders (folders: n paths, folders or game files) on a thread:
@@ -65,6 +67,10 @@ void lib_fetch_cover(LibGame *g);
 enum { LIB_COVER_GOT = 1, LIB_COVER_NONE, LIB_COVER_FAILED };
 int lib_fetch_ended(const LibGame *g);
 void lib_fetch_all_covers(void);
+/* A game read from where the scan doesn't look (the disc in a drive, g's
+ * own and kept: g->loose): its icon kept as the library's are, its box art
+ * fetched as theirs when fetch and it has none. */
+void lib_adopt(LibGame *g, bool fetch);
 const char *lib_fetch_status(void);   /* NULL: idle */
 /* The cover picker (the UI's thread): box art names for g, best first,
  * those that fit the game or (query not empty) have the words typed;
@@ -77,6 +83,12 @@ UiTex *lib_cover_preview(const char *name, bool *failed);
 /* g's cover set to a name's fetched picture: false if it isn't here yet. */
 bool lib_set_cover_name(LibGame *g, const char *name);
 void lib_poll(void);
+/* A Chihiro game's key (MAME's dump of its chip beside it) looked for
+ * again: NC_ARC_KEY_OK, _NONE or _OTHER (native/arcade/pic.h). The scan
+ * looks each time it passes; this, its page as it opens. */
+int lib_arc_key(LibGame *g);
+/* g can't be played: a Chihiro game without its key, as last looked */
+bool lib_locked(const LibGame *g);
 /* A game with this key ("%08X.%u", any case) is in the library (its file
  * found by the scan): its icon and cover are the library's. */
 bool lib_has_key(const char *key);

@@ -33,7 +33,7 @@ typedef struct In {
 } In;
 
 enum Screen {
-    SCR_MAIN, SCR_GAMES, SCR_GAME, SCR_GAME_SETTINGS, SCR_MODS, SCR_STATES, SCR_SETTINGS, SCR_CONTROLS,
+    SCR_MAIN, SCR_GAMES, SCR_GAME, SCR_GAME_SETTINGS, SCR_MODS, SCR_STATES, SCR_SETTINGS,
     SCR_REMAP, SCR_MEMORY, SCR_MEMORY_TITLE, SCR_ONLINE, SCR_ABOUT, SCR_INGAME, SCR_INGAME_SLOTS, SCR_STICKS,
     SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_GAME_SAVES, SCR_COUNT
 };
@@ -68,9 +68,13 @@ typedef struct Dash {
      * (a key or a pad element still held isn't taken for the next) */
     int remap_target;
     double remap_since;
-    int remap_queue[32], remap_qn, remap_qi;
+    int remap_queue[64], remap_qn, remap_qi;
     SDL_Keycode remap_last_key;
     int remap_last_pad;
+    /* ... the inputs' set: 0 the Duke's, 1 a steering wheel's (IW_*, #556),
+     * 2 Steel Battalion's controller's (ISB_*, #373), and the wheel whose
+     * own elements they take (-1: a gamepad and keys) */
+    int remap_set, remap_wheel;
     /* text entry */
     const char *edit_key;
     char edit_tmp[256];
@@ -104,6 +108,8 @@ void dash_ask(const char *question, void (*on_yes)(Dash *));
  * copied. */
 void dash_choose(const char *question, const char *const *choices, int n, void (*on_choice)(Dash *, int));
 void dash_save_cfg(void);
+/* the games folders looked through again (a game copied into one) */
+void dash_rescan(void);
 /* the gamepad used last (its sticks shown), NULL when none */
 SDL_Gamepad *dash_active_pad(void);
 
@@ -158,6 +164,9 @@ void opt_int(List *l, enum UiStr label, const char *key, int lo, int hi, int ste
 void opt_videoflag(List *l, enum UiStr label, unsigned bit);
 
 /* drawing helpers */
+/* s in lines no wider than max_w (at spaces; CJK between characters): their
+ * count, at most max */
+int dash_wrap_lines(const char *s, float size, int font, float max_w, char lines[][512], int max);
 void draw_header(const char *title, const char *sub);
 /* the hints' row: A, B, X, Y (NULL: left out); its end's x */
 float draw_hints(const char *a, const char *b, const char *x, const char *y);
@@ -172,7 +181,6 @@ float ease(float t);
 
 /* the screens */
 void scr_settings(void);
-void scr_controls(void);
 void scr_remap(void);
 void scr_sticks(void);
 void scr_triggers(void);
@@ -200,7 +208,10 @@ void dash_find_next_view(void);
 /* The search screen pushed; typing: the keyboard up at once */
 void dash_find_open(bool typing);
 void dash_find_clear(void);    /* no search, no filters */
-bool dash_find_custom(void);    /* the games in the user's own order (#575) */
+bool dash_find_custom(void);
+/* The game the controls are about: the one running, or whose own settings
+ * are open (its title id), 0 neither (what the console sees on auto) */
+uint32_t dash_seen_title(void);    /* the games in the user's own order (#575) */
 /* The Games screen's order to change (the user's own): a game picked up,
  * moved and put down there */
 void dash_games_reorder(void);
@@ -271,7 +282,20 @@ void dash_take_folder(void);
 void game_cfg_path(const LibGame *g, char *out, size_t n);
 /* the controls on the Duke's picture (dash_pad.c, #455) */
 void scr_padmap(void);
+/* the controls the screens show (a game's: the global ones, its own over
+ * them), and the ones a change goes to (a game's own, turned on by it) */
+const Config *dash_pad_shown(void);
+Config *dash_pad_edit(void);
+/* player p's device as the screens name it (a game's: its own, or the
+ * global one's, said so) */
+void dash_device_text(int p, char *out, size_t n);
 void pad_draw_target(float cx, float top, float w, int input);
+/* ... and a steering wheel's (#556), its input (IW_*) lit */
+void pad_draw_wheel_target(float cx, float top, float w, int input);
+void pad_draw_gun_target(float cx, float top, float w, int input);
+/* player p's wheel in the menu, as the game gives it (win_main.c
+ * player_wheel): the k-th open one, -1 none */
+int dash_player_wheel(int p, int device);
 void pad_forget(void);  /* its textures, before the interface goes */
 /* player p's controller as a game gives it (win_main.c player_pad): its
  * device (ImMap's: -2 none, -1 the keyboard, 0 auto: the p-th plugged in,

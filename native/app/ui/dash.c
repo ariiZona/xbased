@@ -6,14 +6,21 @@
 #include "native/app/ui/dash.h"
 #include "native/app/ui/console_cfg.h"
 #include "native/app/ui/dash_int.h"
+#include "native/app/ui/dash_disc.h"
 #include "native/app/soundtracks.h"
 #include "native/app/ui/input_map.h"
 #include "native/app/ui/pointer.h"
 #include "native/app/ui/shortcut.h"
 #include "native/app/ui/sound.h"
 #include "native/app/ui/update.h"
+#include "native/app/win_auto.h"
 #include "native/app/win_session.h"
 #include "native/core/nc.h"
+#include "native/arcade/card.h"
+#include "native/arcade/chihiro.h"
+#include "native/arcade/jvs.h"
+#include "native/arcade/pic.h"
+#include "native/arcade/profiles.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -95,7 +102,7 @@ static void pads_sync(void)
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     for (int k = 0; ids && k < n; k++) {
-        bool open = false;
+        bool open = wh_is_wheel(ids[k]);    /* (a wheel: wheel.c's, #556) */
         for (int i = 0; i < 8 && !open; i++) {
             open = g_pads[i] && SDL_GetGamepadID(g_pads[i]) == ids[k];
         }
@@ -107,6 +114,7 @@ static void pads_sync(void)
         }
     }
     SDL_free(ids);
+    wh_sync();
 }
 
 SDL_Gamepad *dash_active_pad(void)
@@ -124,7 +132,10 @@ SDL_Gamepad *dash_active_pad(void)
     /* in game the controllers were opened before the menu: one of them */
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    SDL_Gamepad *g = n > 0 ? SDL_OpenGamepad(ids[0]) : NULL;
+    SDL_Gamepad *g = NULL;
+    for (int k = 0; k < n && !g; k++) {
+        g = wh_is_wheel(ids[k]) ? NULL : SDL_OpenGamepad(ids[k]);
+    }
     SDL_free(ids);
     if (g) {
         g_pads[0] = g;
@@ -150,6 +161,23 @@ SDL_Gamepad *dash_player_pad(int p, int device)
     SDL_Gamepad *g = ids && device <= n ? SDL_GetGamepadFromID(ids[device - 1]) : NULL;
     SDL_free(ids);
     return g;
+}
+
+int dash_player_wheel(int p, int device)
+{
+    if (device > IM_DEV_WHEEL) {
+        const int k = device - IM_DEV_WHEEL - 1;
+        return k < wh_count() ? k : -1;
+    }
+    if (device != 0 || dash_player_pad(p, 0)) {
+        return -1;
+    }
+    /* auto: the wheels in turn for the players without a gamepad of their own */
+    int k = 0;
+    for (int q = 0; q < p; q++) {
+        k += im_device_for(&D.global, D.editing_game ? &D.game : NULL, q) == 0 && !dash_player_pad(q, 0);
+    }
+    return k < wh_count() ? k : -1;
 }
 
 /* ------------------------------------------------------------ screens */
@@ -203,14 +231,15 @@ void dash_pop(void)
         return;
     }
     if (D.sp > 0) {
-        if (dash_top() == SCR_GAME_SETTINGS || dash_top() == SCR_MODS || dash_top() == SCR_CONTROLS ||
-            dash_top() == SCR_PADMAP) {
+        if (dash_top() == SCR_GAME_SETTINGS || dash_top() == SCR_MODS || dash_top() == SCR_PADMAP) {
             dash_save_cfg();
         }
         D.sp--;
         D.anim = 0;
+        /* (back on a screen a game's settings opened: still the game's) */
         D.editing_game = dash_top() == SCR_GAME_SETTINGS || dash_top() == SCR_MODS ||
-                         (dash_top() == SCR_CONTROLS && D.editing_game);
+                         ((dash_top() == SCR_PADMAP || dash_top() == SCR_STICKS || dash_top() == SCR_TRIGGERS) &&
+                          D.editing_game);
     }
 }
 
@@ -263,7 +292,7 @@ bool dash_toast_on(void)
 
 /* s in lines no wider than max_w (at spaces; CJK, which has none, between
  * characters): their count, at most max. */
-static int wrap_lines(const char *s, float size, int font, float max_w, char lines[][512], int max)
+int dash_wrap_lines(const char *s, float size, int font, float max_w, char lines[][512], int max)
 {
     int nl = 0;
     while (*s && nl < max) {
@@ -309,7 +338,7 @@ static void draw_toast(void)
 {
     const float W = ui_w();
     char lines[8][512];
-    const int nl = wrap_lines(D.toast, 22, UI_FONT_REGULAR, W - 240, lines, 8);
+    const int nl = dash_wrap_lines(D.toast, 22, UI_FONT_REGULAR, W - 240, lines, 8);
     float widest = 0;
     for (int i = 0; i < nl; i++) {
         const float w = ui_text_width(lines[i], 22, UI_FONT_REGULAR);
@@ -820,9 +849,13 @@ static void poll_input(void)
             in->wheel += e.wheel.y;
             cursor(true);
             break;
+        case SDL_EVENT_JOYSTICK_ADDED:
+        case SDL_EVENT_JOYSTICK_REMOVED:
+            wh_sync();      /* a wheel plugged in or out (#556) */
+            break;
         case SDL_EVENT_GAMEPAD_ADDED:
             {
-                bool open = false;  /* (opened already by pads_sync) */
+                bool open = wh_is_wheel(e.gdevice.which);  /* (opened already by pads_sync; a wheel wheel.c's) */
                 for (int i = 0; i < 8 && !open; i++) {
                     open = g_pads[i] && SDL_GetGamepadID(g_pads[i]) == e.gdevice.which;
                 }
@@ -951,7 +984,8 @@ static void poll_input(void)
 /* Scripted input and pictures (tests): XBASED_AUTO_CMD=<file>, a command a
  * line as it grows: UP DOWN LEFT RIGHT OK BACK X Y LB RB, "shot <name>" (a
  * BMP in XBASED_AUTO_DIR), "quit"; real input events too: "KEY <name>",
- * "MOUSE x y" (720p units), CLICK, RCLICK, "WHEEL n". */
+ * "MOUSE x y" (720p units), CLICK, RCLICK, "WHEEL n", "VWHEEL ..." (the
+ * virtual steering wheel's). */
 static char g_shot_req[256];
 static long long g_auto_off = -1;   /* -1: from the file's end at the next look */
 
@@ -1028,6 +1062,8 @@ static void auto_poll(void)
                     SDL_SetJoystickVirtualAxis(vj, a, (Sint16)(v[a] > 32767 ? 32767 : v[a] < -32768 ? -32768 : v[a]));
                 }
             }
+        } else if (!strncmp(line, "VWHEEL ", 7)) {
+            nc_auto_vwheel(line + 7);   /* (the virtual wheel, win_auto.c's) */
         } else if (!strncmp(line, "PADBTN ", 7)) {
             /* "PADBTN <SDL button number> <1|0>": a button of the virtual
              * gamepad the game plugged in (its "VPAD"), from the menu */
@@ -1651,8 +1687,8 @@ void dash_help_draw(void)
     const float top = g_help_under < dash_help_top() ? g_help_under : dash_help_top();
     enum { VIS = 3, MAXL = 16 };
     static char lines[MAXL][512];
-    const int nt = wrap_lines(s, fs, UI_FONT_REGULAR, tw, lines, MAXL - 2);
-    const int n = nt + (note ? wrap_lines(note, fs, UI_FONT_BOLD, tw, lines + nt, MAXL - nt) : 0);
+    const int nt = dash_wrap_lines(s, fs, UI_FONT_REGULAR, tw, lines, MAXL - 2);
+    const int n = nt + (note ? dash_wrap_lines(note, fs, UI_FONT_BOLD, tw, lines + nt, MAXL - nt) : 0);
     uint32_t h = 2166136261u;
     for (const char *c = s; *c; c++) {
         h = (h ^ (unsigned char)*c) * 16777619u;
@@ -1738,7 +1774,8 @@ static const struct {
     {S_INVERT_LSTICK, S_H_INVERT, HELP_ON_RESUME}, {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
     {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME}, {S_PAD_BG, S_H_PAD_BG, HELP_ON_RESUME},
     {S_FACE_LAYOUT, S_H_FACE, HELP_ON_RESUME}, {S_MOUSE_STICK, S_H_MOUSE, HELP_ON_RESUME},
-    {S_MOUSE_SENS, S_H_MOUSE_SENS, HELP_ON_RESUME}, {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME},
+    {S_MOUSE_SENS, S_H_MOUSE_SENS, HELP_ON_RESUME}, {S_GUN_SIGHT, S_H_GUN_SIGHT, HELP_ON_RESUME},
+    {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME},
     {S_COMMUNICATOR, S_H_COMMUNICATOR, HELP_NEXT_START}, {S_MEMORY_UNIT, S_H_MEMORY_UNIT, HELP_NEXT_START},
 };
 
@@ -1984,11 +2021,13 @@ void opt_videoflag(List *l, enum UiStr label, unsigned bit)
     const unsigned def = 0x80000;   /* 480p (the app's default) */
     const unsigned flags = v ? (unsigned)strtoul(v, NULL, 16) : gv ? (unsigned)strtoul(gv, NULL, 16) : def;
     char text[256];
-    if (D.editing_game && bit == 0x10000) {
-        /* a game's widescreen alone (#593): "widescreen" over the global
-         * flags (win_main.c), back to the global setting as its third
-         * choice; a whole "video" an older version wrote counts as set */
-        const char *w = cfg_get(c, "widescreen");
+    const char *own = D.editing_game ? cc_video_key(bit) : NULL;
+    if (own) {
+        /* a game's flag alone (#593 widescreen, then the modes): its own
+         * key over the global flags (cc_game_video), back to the global
+         * setting as its third choice; a whole "video" an older version
+         * wrote counts as set, each flag the game's own once one changes */
+        const char *w = cfg_get(c, own);
         const unsigned gflags = gv ? (unsigned)strtoul(gv, NULL, 16) : def;
         int st = w ? (strcmp(w, "0") ? 1 : 2) : v ? (flags & bit ? 1 : 2) : 0;
         if (!st) {
@@ -2004,11 +2043,19 @@ void opt_videoflag(List *l, enum UiStr label, unsigned bit)
         }
         if (delta) {
             st = (st + (delta > 0 ? 1 : 2)) % 3;
-            cfg_unset(c, "video");
+            if (v) {
+                static const unsigned k_bits[] = {0x10000u, 0x80000u, 0x20000u, 0x40000u};
+                for (int i = 0; i < 4; i++) {
+                    if (!cfg_get(c, cc_video_key(k_bits[i]))) {
+                        cfg_set(c, cc_video_key(k_bits[i]), flags & k_bits[i] ? "1" : "0");
+                    }
+                }
+                cfg_unset(c, "video");
+            }
             if (st) {
-                cfg_set(c, "widescreen", st == 1 ? "1" : "0");
+                cfg_set(c, own, st == 1 ? "1" : "0");
             } else {
-                cfg_unset(c, "widescreen");
+                cfg_unset(c, own);
             }
         }
         return;
@@ -2522,13 +2569,17 @@ static void wait_child(void)
          * the game's time played grows by it (#188), its time paused left
          * out (#379) */
         const uint64_t ms = SDL_GetTicks() - g_go.t_start, paused = session_paused_ms();
+        const int64_t secs = (int64_t)((ms > paused ? ms - paused : 0) / 1000);
         const int n = lib_count();
         for (int i = 0; i < n; i++) {
             LibGame *g = lib_get(i);
             if (g && !strcmp(g->g.path, g_go.game)) {
-                lib_add_playtime(g, (int64_t)((ms > paused ? ms - paused : 0) / 1000));
+                lib_add_playtime(g, secs);
                 break;
             }
+        }
+        if (dash_disc_path(g_go.game) && dash_disc_game()) {
+            lib_add_playtime(dash_disc_game(), secs);  /* played from the disc: its game's (the copy's too) */
         }
     }
     g_go.t_start = 0;
@@ -2627,33 +2678,86 @@ static void scr_main(void)
 
 /* ------------------------------------------------------------ games */
 
+/* A Chihiro game's marks: orange where an Xbox game's are green */
+static const UiColor k_arc_orange = {0xF0, 0x8A, 0x1A, 0xFF};
+static const UiColor k_arc_dark = {0x22, 0x10, 0x02, 0xFF};
+
+/* a cabinet's stick, its ball at the top, where an Xbox game's icon goes
+ * (a Chihiro disc has none): s its square's side, centered on cx, cy */
+static void draw_arcade_stick(float cx, float cy, float s, UiColor c)
+{
+    ui_round(cx - s * 0.36f, cy + s * 0.2f, s * 0.72f, s * 0.16f, s * 0.06f, c);
+    ui_line(cx, cy + s * 0.22f, cx, cy - s * 0.12f, s * 0.08f, c);
+    ui_circle(cx, cy - s * 0.2f, s * 0.14f, c);
+}
+
+/* a lock on a dark disc (a game that can't be played), centered on cx, cy */
+static void draw_lock(float cx, float cy, float s, float alpha)
+{
+    ui_circle(cx, cy, s, ui_alpha((UiColor){0x08, 0x10, 0x04, 0xFF}, 0.85f * alpha));
+    const UiColor c = ui_alpha((UiColor){0xDC, 0xE0, 0xD8, 0xFF}, alpha);
+    const float bw = s * 0.92f, bh = s * 0.66f, by = cy - s * 0.12f;
+    ui_ring(cx, by, s * 0.28f, s * 0.36f, 0, s * 0.12f, c);
+    ui_round(cx - bw / 2, by, bw, bh, s * 0.1f, c);
+    ui_circle(cx, by + bh * 0.4f, s * 0.09f, ui_alpha((UiColor){0x08, 0x10, 0x04, 0xFF}, alpha));
+}
+
+/* the ARCADE band along a card's top, inside its frame */
+static void draw_arcade_band(float x, float y, float w, float alpha)
+{
+    const float fs = fminf(15, fmaxf(8, w * 0.075f)), bh = fs + 8;
+    ui_rect(x + 4, y + 4, w - 8, bh, ui_alpha(k_arc_orange, alpha));
+    ui_text_fit(x + w / 2, y + 7, T(S_ARCADE_TAG), fs, UI_FONT_BOLD, ui_alpha(k_arc_dark, alpha), UI_ALIGN_CENTER,
+                w - 16);
+}
+
 static void draw_card(LibGame *g, float x, float y, float w, float h, bool sel, float alpha)
 {
     if (g->hidden) {
         alpha *= 0.45f;     /* a hidden game, shown (Show hidden games) */
     }
+    const bool arcade = xd_is_arcade(&g->g), locked = lib_locked(g);
+    const float a0 = alpha;
+    if (locked) {
+        alpha *= 0.5f;      /* greyed, a lock on it */
+    }
     if (sel) {
         ui_glow(x + w / 2, y + h / 2, w * 1.1f, ui_alpha(UI_GREEN, 0.35f * alpha));
     }
     ui_round(x, y, w, h, 10, ui_alpha((UiColor){0x0E, 0x26, 0x07, 0xFF}, alpha));
+    const float lock_x = x + w / 2;
+    float lock_y = y + h / 2, lock_s = fminf(34, fmaxf(12, w * 0.16f));
     UiTex *cv = lib_cover(g);
     if (cv) {
         ui_image(cv, x + 4, y + 4, w - 8, h - 8, alpha);
     } else {
-        /* no box art: the disc's own icon on a green card, its title under */
-        ui_rect_grad(x + 4, y + 4, w - 8, h - 8, ui_alpha((UiColor){0x1E, 0x52, 0x0A, 0xFF}, alpha),
-                     ui_alpha((UiColor){0x06, 0x14, 0x03, 0xFF}, alpha));
+        /* no box art: the disc's own icon on a green card (a Chihiro's
+         * orange, its stick), its title under */
+        ui_rect_grad(x + 4, y + 4, w - 8, h - 8,
+                     ui_alpha(arcade ? (UiColor){0x5A, 0x2E, 0x08, 0xFF} : (UiColor){0x1E, 0x52, 0x0A, 0xFF}, alpha),
+                     ui_alpha(arcade ? (UiColor){0x16, 0x0A, 0x02, 0xFF} : (UiColor){0x06, 0x14, 0x03, 0xFF}, alpha));
         UiTex *ic = lib_icon(g);
         /* sized to the card: the small covers' view has them a third as big */
         const float fs = fminf(17, fmaxf(10, w * 0.13f)), is = fminf(w * 0.62f, h - fs * 4.2f);
         if (ic) {
             ui_image(ic, x + (w - is) / 2, y + h * 0.12f, is, is, alpha);
+        } else if (locked) {
+            lock_y = y + h * 0.12f + is / 2;    /* the lock where its stick goes */
+            lock_s = is * 0.3f;
+        } else if (arcade) {
+            draw_arcade_stick(x + w / 2, y + h * 0.12f + is / 2, is, ui_alpha(k_arc_orange, alpha));
         } else {
             ui_text(x + w / 2, y + h * 0.12f + is * 0.12f, "X", is * 0.7f, UI_FONT_BOLD, ui_alpha(UI_GREEN, alpha),
                     UI_ALIGN_CENTER);
         }
         ui_text_fit(x + w / 2, y + h - fs * 2.6f, g->g.title, fs, UI_FONT_BOLD, ui_alpha(UI_WHITE, alpha),
                     UI_ALIGN_CENTER, w - 10);
+    }
+    if (arcade) {
+        draw_arcade_band(x, y, w, alpha);
+    }
+    if (locked) {
+        draw_lock(lock_x, lock_y, lock_s, a0);
     }
     ui_round_outline(x, y, w, h, 10, sel ? 3 : 1, ui_alpha(sel ? UI_GREEN_HI : UI_GREEN_DIM, alpha));
 }
@@ -2775,6 +2879,26 @@ static void draw_star(float cx, float cy, float r, float alpha)
     }
 }
 
+/* The disc in a drive's card (#606): a disc in its corner, and on the big
+ * cards its state along the bottom ("In the drive", the copy's progress) */
+static void draw_disc_mark(float x, float y, float w, float h, float alpha)
+{
+    const bool tile = w > h;
+    const float r = tile ? 8 : fminf(15, fmaxf(8, w * 0.085f));
+    const float cx = x + r + (tile ? 3 : 9), cy = y + r + (tile ? 3 : 9);
+    ui_circle(cx, cy, r * 1.25f, ui_alpha((UiColor){0x08, 0x10, 0x04, 0xFF}, 0.85f * alpha));
+    ui_circle(cx, cy, r, ui_alpha((UiColor){0xC8, 0xD4, 0xC0, 0xFF}, alpha));
+    ui_ring(cx, cy, r * 0.62f, r * 0.62f, 0, 1.2f, ui_alpha((UiColor){0x8A, 0x9A, 0x84, 0xFF}, alpha));
+    ui_circle(cx, cy, r * 0.26f, ui_alpha((UiColor){0x08, 0x10, 0x04, 0xFF}, alpha));
+    const char *st = dash_disc_status();
+    if (!tile && st[0] && w > 90) {
+        const float fs = fminf(15, fmaxf(10, w * 0.075f)), bh = fs + 12;
+        ui_round(x + 6, y + h - bh - 6, w - 12, bh, 8, ui_alpha((UiColor){0x06, 0x12, 0x03, 0xFF}, 0.88f * alpha));
+        ui_text_fit(x + w / 2, y + h - bh - 6 + 5, st, fs, UI_FONT_BOLD, ui_alpha(UI_GREEN_HI, alpha), UI_ALIGN_CENTER,
+                    w - 22);
+    }
+}
+
 /* The regions a disc's certificate allows, as the console's names */
 static const char *region_text(uint32_t regions)
 {
@@ -2836,6 +2960,11 @@ static void draw_tile(LibGame *g, float x, float y, float w, float h, bool sel, 
     if (g->hidden) {
         alpha *= 0.45f;
     }
+    const bool arcade = xd_is_arcade(&g->g), locked = lib_locked(g);
+    const float a0 = alpha;
+    if (locked) {
+        alpha *= 0.5f;
+    }
     if (sel) {
         ui_glow(x + w / 2, y + h / 2, w * 0.7f, ui_alpha(UI_GREEN, 0.3f * alpha));
     }
@@ -2844,19 +2973,42 @@ static void draw_tile(LibGame *g, float x, float y, float w, float h, bool sel, 
     UiTex *ic = lib_icon(g);
     if (ic) {
         ui_image(ic, x + 5, y + 5, is, is, alpha);
+    } else if (arcade) {
+        ui_round(x + 5, y + 5, is, is, 6, ui_alpha((UiColor){0x5A, 0x2E, 0x08, 0xFF}, alpha));
+        if (!locked) {
+            draw_arcade_stick(x + 5 + is / 2, y + 5 + is / 2, is, ui_alpha(k_arc_orange, alpha));
+        }
     } else {
         ui_round(x + 5, y + 5, is, is, 6, ui_alpha((UiColor){0x1E, 0x52, 0x0A, 0xFF}, alpha));
         ui_text(x + 5 + is / 2, y + 5 + is * 0.18f, "X", is * 0.6f, UI_FONT_BOLD, ui_alpha(UI_GREEN, alpha),
                 UI_ALIGN_CENTER);
     }
-    const float tx = x + is + 14, tw = w - is - 22 - (g->fav ? 18 : 0);
-    ui_text_fit(tx, y + 6, g->g.title, 19, sel ? UI_FONT_BOLD : UI_FONT_REGULAR, ui_alpha(UI_WHITE, alpha),
-                UI_ALIGN_LEFT, tw);
+    if (locked) {
+        draw_lock(x + 5 + is / 2, y + 5 + is / 2, is * 0.34f, a0);
+    }
+    const float tx = x + is + 14;
+    /* a Chihiro game's: a small ARCADE tag after its name */
+    const char *tag = T(S_ARCADE_TAG);
+    const float tagw = arcade ? ui_text_width(tag, 11, UI_FONT_BOLD) + 12 : 0;
+    const float tw = w - is - 22 - (g->fav ? 18 : 0) - (arcade ? tagw + 8 : 0);
+    const float nw = ui_text_fit(tx, y + 6, g->g.title, 19, sel ? UI_FONT_BOLD : UI_FONT_REGULAR,
+                                 ui_alpha(UI_WHITE, alpha), UI_ALIGN_LEFT, tw);
+    if (arcade) {
+        ui_round(tx + nw + 8, y + 9, tagw, 17, 4, ui_alpha(k_arc_orange, alpha));
+        ui_text(tx + nw + 8 + tagw / 2, y + 11, tag, 11, UI_FONT_BOLD, ui_alpha(k_arc_dark, alpha), UI_ALIGN_CENTER);
+    }
     char info[120];
     const char *pub = lib_publisher(g);
     const int rep = title_repeats(g);
-    if (rep == 2) {
+    if (dash_disc_is(g)) {
+        snprintf(info, sizeof(info), "%s", dash_disc_status());     /* the disc's state */
+    } else if (rep == 2) {
         file_label(g, info, sizeof(info));
+    } else if (rep && arcade) {
+        /* a Chihiro game's: its product number tells them apart */
+        char serial[16];
+        nc_arc_serial(g->g.title_id, g->g.version, serial, sizeof(serial));
+        snprintf(info, sizeof(info), "%s%s%.0d", serial, g->g.year ? " · " : "", g->g.year);
     } else if (rep) {
         /* the same name twice: what tells them apart, region and version */
         snprintf(info, sizeof(info), "%s · v%u%s%.0d", region_text(g->g.regions), g->g.version,
@@ -2876,6 +3028,9 @@ static void draw_tile(LibGame *g, float x, float y, float w, float h, bool sel, 
 static void open_game(LibGame *g)
 {
     D.cur = g;
+    if (xd_is_arcade(&g->g)) {
+        lib_arc_key(g);     /* its MAME file looked for again (put there since the scan) */
+    }
     char p[1200];
     game_cfg_path(g, p, sizeof(p));
     cfg_load(&D.game, p);
@@ -2932,7 +3087,8 @@ static void scr_games(void)
     /* hidden games left out here only (the rest of the dashboard sees them all) */
     lib_show_hidden(cfg_bool(&D.global, "ui.showhidden", false));
     static LibGame *vis[MAX_SHOWN];
-    const int total = lib_count(), n = dash_find_list(vis, MAX_SHOWN);
+    const int total = lib_count();
+    int n = dash_find_list(vis, MAX_SHOWN);
     g_last_played = lib_last_played_time();
     const char *desc = dash_find_desc();
     const bool filtered = desc[0] != 0;
@@ -2965,6 +3121,13 @@ static void scr_games(void)
     if (D.in.view) {
         dash_find_next_view();
     }
+    /* the disc in a drive (#606): first, outside a search and the user's order */
+    LibGame *disc = filtered || R.on ? NULL : dash_disc_game();
+    if (disc && n < MAX_SHOWN) {
+        memmove(vis + 1, vis, sizeof(*vis) * (size_t)n);
+        vis[0] = disc;
+        n++;
+    }
     if (D.in.ls || D.in.rs) {
         /* the hidden games shown or left out, without the search (#516) */
         const bool show = !cfg_bool(&D.global, "ui.showhidden", false);
@@ -2972,7 +3135,7 @@ static void scr_games(void)
         cfg_save(&D.global);
         dash_toast(T(show ? S_HIDDEN_SHOWN : S_HIDDEN_LEFT_OUT));
     }
-    if (!total) {
+    if (!total && !disc) {
         /* (every game hidden: not "no games yet", Search shows them) */
         ui_text(W / 2, H * 0.45f, lib_scanning() ? T(S_SCANNING) : nhid ? T(S_ALL_HIDDEN) : T(S_NO_GAMES), 26,
                 UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER);
@@ -3196,16 +3359,22 @@ static void scr_games(void)
             }
             if (view == 2) {
                 draw_tile(g, x, y, cw, ch, s, a);
-                if (is_last_played(g)) {
+                if (dash_disc_is(g)) {
+                    draw_disc_mark(x, y, cw, ch, a);
+                } else if (is_last_played(g)) {
                     draw_last_mark(x, y, cw, ch, 8, a);
                 }
             } else {
                 draw_card(g, x, y, cw * k, ch * k, s, a);
-                if (g->fav) {
-                    draw_star(x + cw * k - (view ? 11 : 18), y + (view ? 11 : 18), view ? 6 : 10, a);
-                }
-                if (is_last_played(g)) {
-                    draw_last_mark(x, y, cw * k, ch * k, 10, a);
+                if (dash_disc_is(g)) {
+                    draw_disc_mark(x, y, cw * k, ch * k, a);
+                } else {
+                    if (g->fav) {
+                        draw_star(x + cw * k - (view ? 11 : 18), y + (view ? 11 : 18), view ? 6 : 10, a);
+                    }
+                    if (is_last_played(g)) {
+                        draw_last_mark(x, y, cw * k, ch * k, 10, a);
+                    }
                 }
             }
             if (over && D.in.click) {
@@ -3270,7 +3439,7 @@ static void scr_games(void)
             snprintf(year, sizeof(year), "%d  ", g->g.year);
         }
         char file[160] = "";
-        if (title_repeats(g) == 2) {
+        if (title_repeats(g) == 2 && !dash_disc_is(g)) {  /* (the disc's mark tells it apart) */
             file_label(g, file, sizeof(file) - 2);
             strcat(file, "  ");
         }
@@ -3279,11 +3448,25 @@ static void scr_games(void)
         if (g->g.size > 0) {
             snprintf(gb, sizeof(gb), "  %.1f GB", g->g.size / 1073741824.0);
         }
-        snprintf(info, sizeof(info), "%s%s%s%s%s  v%u%s", file, pub, *pub ? "  " : "", year,
-                 region_text(g->g.regions), g->g.version, gb);
+        if (xd_is_arcade(&g->g)) {
+            /* a Chihiro game's: its product number (the list file's size isn't the game's) */
+            char serial[16];
+            nc_arc_serial(g->g.title_id, g->g.version, serial, sizeof(serial));
+            snprintf(info, sizeof(info), "%s%s%s%s", file, pub, *pub ? "  " : "", year);
+            snprintf(info + strlen(info), sizeof(info) - strlen(info), "%s", serial);
+        } else {
+            snprintf(info, sizeof(info), "%s%s%s%s%s  v%u%s", file, pub, *pub ? "  " : "", year,
+                     region_text(g->g.regions), g->g.version, gb);
+        }
+        if (dash_disc_is(g) && !dash_disc_ready()) {
+            info[0] = 0;    /* a drive, no game read */
+        }
         ui_text_fit(W - 60, H - 120, info, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_RIGHT, 480);
         char played[256];
         played_text(g, played, sizeof(played));
+        if (dash_disc_is(g)) {
+            snprintf(played, sizeof(played), "%s", dash_disc_status());   /* the disc's state instead */
+        }
         if (played[0]) {
             ui_text_fit(W - 60, H - 94, played, 18, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT, 560);
         }
@@ -3300,7 +3483,7 @@ static void scr_games(void)
             if (D.in.ok) {
                 open_game(g);
             }
-            if (D.in.x) {
+            if (D.in.x && (!dash_disc_is(g) || dash_disc_playable())) {
                 launch_game(g, NULL);   /* straight in */
             }
         }
@@ -3328,7 +3511,8 @@ static void scr_games(void)
         draw_hints(T(R.held ? S_PUT_HERE : S_PICK_UP), T(R.held ? S_CANCEL : S_KB_DONE), NULL, NULL);
         return;
     }
-    float px = draw_hints(T(S_SELECT), T(filtered ? S_CLEAR_FILTERS : S_BACK), T(S_PLAY), T(S_FIND));
+    const bool playable = g && (!dash_disc_is(g) || dash_disc_playable());  /* (a drive with no game: none) */
+    float px = draw_hints(T(S_SELECT), T(filtered ? S_CLEAR_FILTERS : S_BACK), playable ? T(S_PLAY) : NULL, T(S_FIND));
     px = draw_hint_at(px, 4, T(custom && !filtered ? S_CHANGE_ORDER : S_JUMP));
     draw_hint_at(px, 5, T(S_VIEW));
 }
@@ -3616,6 +3800,24 @@ static void scr_game(void)
     LibGame *g = D.cur;
     const float W = ui_w(), H = ui_h();
     draw_header(g->g.title, NULL);
+    const bool disc = dash_disc_is(g);
+    if (disc && !dash_disc_ready()) {
+        /* a drive with no game read (#606): what to do, and nothing else */
+        const float ch = H - 300, cw = ch * 0.7f;
+        draw_card(g, 70, 150, cw, ch, false, ease(D.anim * 4));
+        draw_disc_mark(70, 150, cw, ch, ease(D.anim * 4));
+        List l;
+        list_begin(&l, 110 + cw, 150, W - 180 - cw, ch, 60);
+        dash_disc_rows(&l);
+        const int rows = l.count;
+        list_end(&l);
+        dash_disc_message(110 + cw + 12, 160 + rows * 60 + (rows ? 20 : 0), W - 200 - cw);
+        if (D.in.back) {
+            dash_pop();
+        }
+        draw_hints(rows ? T(S_SELECT) : NULL, T(S_BACK), NULL, NULL);
+        return;
+    }
     /* its name typed into with the on-screen keyboard: its panel takes the input */
     const bool was_editing = D.edit_key != NULL && D.edit_osk;
     In osk = D.in;
@@ -3624,19 +3826,32 @@ static void scr_game(void)
     }
     const float ch = H - 300, cw = ch * 0.7f;
     draw_card(g, 70, 150, cw, ch, false, ease(D.anim * 4));
+    if (disc) {
+        draw_disc_mark(70, 150, cw, ch, ease(D.anim * 4));
+        dash_disc_message(110 + cw, 160 + ch, W - 180 - cw);   /* (experimental), under the actions */
+    }
     /* the facts under the cover */
     /* the facts under the cover, a line each, as wide as its column (one
      * line under the whole screen ran under the menu beside it) */
     char info[3][160];
     const char *pub = lib_publisher(g);
-    snprintf(info[0], sizeof(info[0]), "%s %08X   v%u", T(S_TITLE_ID), g->g.title_id, g->g.version);
+    /* a Chihiro game's: its product number for the title ID, and whether
+     * its MAME file (its key) is beside it */
+    const bool arcade = xd_is_arcade(&g->g), locked = lib_locked(g);
+    char serial[16] = "";
+    if (arcade) {
+        nc_arc_serial(g->g.title_id, g->g.version, serial, sizeof(serial));
+        snprintf(info[0], sizeof(info[0]), "%s", serial);
+    } else {
+        snprintf(info[0], sizeof(info[0]), "%s %08X   v%u", T(S_TITLE_ID), g->g.title_id, g->g.version);
+    }
     snprintf(info[1], sizeof(info[1]), "%s %s", T(S_REGION), region_text(g->g.regions));
     char year[16] = "";
     if (g->g.year) {
         snprintf(year, sizeof(year), "%s%d", *pub ? "   " : "", g->g.year);
     }
     char gb[24] = "";
-    if (g->g.size > 0) {
+    if (g->g.size > (arcade ? 1 << 20 : 0)) {     /* (a .cue's or .gdi's is the list's, not the game's) */
         snprintf(gb, sizeof(gb), "   %.1f GB", g->g.size / 1073741824.0);
     }
     snprintf(info[2], sizeof(info[2]), "%s%s%s", pub, year, gb);
@@ -3650,16 +3865,53 @@ static void scr_game(void)
             ui_text_fit(110 + cw, 160 + ch + 26, played, 18, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_LEFT, W - 180 - cw);
         }
     }
+    /* without its MAME file: what's missing, and where it goes, over the actions */
+    float top = 150;
+    if (locked) {
+        const NcArcGame *a = nc_arc_game(serial);
+        char zip[64], msg[320], lines[6][512];
+        snprintf(zip, sizeof(zip), "%s.zip", a ? a->set : serial);
+        snprintf(msg, sizeof(msg), T(S_ARC_NEEDS_ZIP), zip);
+        const float mx = 110 + cw + 12, mw = W - 200 - cw;
+        int n = dash_wrap_lines(msg, 24, UI_FONT_BOLD, mw, lines, 3);
+        for (int i = 0; i < n; i++, top += 32) {
+            ui_text(mx, top + 6, lines[i], 24, UI_FONT_BOLD, k_arc_orange, UI_ALIGN_LEFT);
+        }
+        top += 6;
+        n = dash_wrap_lines(T(g->arc_key == 1 + NC_ARC_KEY_OTHER ? S_ARC_ZIP_OTHERS : S_ARC_ZIP_WHERE), 20,
+                            UI_FONT_REGULAR, mw, lines, 3);
+        for (int i = 0; i < n; i++, top += 28) {
+            ui_text(mx, top + 6, lines[i], 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
+        }
+        if (g->arc_key == 1 + NC_ARC_KEY_OTHER) {
+            n = dash_wrap_lines(T(S_ARC_ZIP_WHERE), 20, UI_FONT_REGULAR, mw, lines, 3);
+            for (int i = 0; i < n; i++, top += 28) {
+                ui_text(mx, top + 6, lines[i], 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
+            }
+        }
+        top += 24;
+    }
     List l;
-    list_begin(&l, 110 + cw, 150, W - 180 - cw, ch, 60);
-    if (list_row(&l, T(S_PLAY), NULL, NULL)) {
-        launch_game(g, NULL);
+    list_begin(&l, 110 + cw, top, W - 180 - cw, ch - (top - 150), 60);
+    if (disc) {
+        dash_disc_rows(&l);     /* from the disc, its copy's, copied, ejected (#606) */
+    } else {
+        if (locked) {
+            list_next_off(LIST_OFF, 0);
+        }
+        if (list_row(&l, T(S_PLAY), NULL, NULL)) {
+            launch_game(g, NULL);
+        }
+    }
+    if (locked) {
+        list_next_off(LIST_OFF, 0);
     }
     if (list_row(&l, T(S_LOAD_STATE), NULL, NULL)) {
         D.sel[SCR_STATES] = 0;
         dash_push(SCR_STATES);
     }
-    if (list_row(&l, T(S_SAVED_GAMES), NULL, NULL)) {  /* its saves: the list, where they are, in and out (#563) */
+    /* (a Chihiro has no memory units, no mods, no box art online) */
+    if (!arcade && list_row(&l, T(S_SAVED_GAMES), NULL, NULL)) {  /* its saves: the list, where they are, in and out (#563) */
         D.sel[SCR_GAME_SAVES] = 0;
         dash_push(SCR_GAME_SAVES);
     }
@@ -3669,36 +3921,35 @@ static void scr_game(void)
         D.tab = 0;
         dash_push(SCR_GAME_SETTINGS);
     }
-    if (list_row(&l, T(S_MODS), NULL, NULL)) {
+    if (!arcade && list_row(&l, T(S_MODS), NULL, NULL)) {
         D.editing_game = true;
         D.sel[SCR_MODS] = 0;
         dash_push(SCR_MODS);
     }
-    if (list_row(&l, T(S_GAME_CONTROLS), NULL, NULL)) {    /* this game's, apart from the global ones (#404) */
-        D.editing_game = true;
-        D.player = 0;
-        dash_push(SCR_CONTROLS);
-    }
-    if (list_row(&l, T(S_DOWNLOAD_COVER), NULL, NULL)) {
+    if (!arcade && list_row(&l, T(S_DOWNLOAD_COVER), NULL, NULL)) {
         lib_fetch_cover(g);
     }
     if (list_row(&l, T(S_CHOOSE_COVER), NULL, NULL)) {
         dash_cover_open(g);
     }
-    if (list_row(&l, T(g->fav ? S_REMOVE_FAV : S_ADD_FAV), NULL, NULL)) {
+    if (disc) {
+        /* (a disc's game isn't the library's: no favorite, name or shortcut) */
+    } else if (list_row(&l, T(g->fav ? S_REMOVE_FAV : S_ADD_FAV), NULL, NULL)) {
         lib_set_favorite(g, !g->fav);
         dash_toast(T(g->fav ? S_FAV_ADDED : S_FAV_REMOVED));
     }
-    rename_row(&l, g);
+    if (!disc) {
+        rename_row(&l, g);
+    }
 #ifndef XBASED_UWP
-    if (list_row(&l, T(S_SHORTCUT), NULL, NULL)) {      /* (the Xbox has no desktop) */
+    if (!disc && list_row(&l, T(S_SHORTCUT), NULL, NULL)) {      /* (the Xbox has no desktop) */
         char png[1200], ico[1200], where[1200];
         const bool icon = lib_icon_files(g, png, sizeof(png), ico, sizeof(ico));
         dash_toast(sc_make(g->g.title, g->g.path, icon ? png : NULL, icon ? ico : NULL, where, sizeof(where))
                        ? T(S_SHORTCUT_DONE) : T(S_SHORTCUT_FAIL));
     }
 #endif
-    if (list_row(&l, T(g->hidden ? S_UNHIDE_GAME : S_HIDE_GAME), NULL, NULL)) {
+    if (!disc && list_row(&l, T(g->hidden ? S_UNHIDE_GAME : S_HIDE_GAME), NULL, NULL)) {
         lib_set_hidden(g, !g->hidden);
         dash_toast(T(g->hidden ? S_GAME_HIDDEN : S_GAME_SHOWN));    /* and where to see it again */
         if (g->hidden && !cfg_bool(&D.global, "ui.showhidden", false)) {
@@ -3839,7 +4090,7 @@ static void draw_ask(void)
     const float w = D.nchoices == 3 ? 900 : 620, fs = D.nchoices == 3 ? 24 : 26;
     /* a longer question on lines of its own, the panel taller for them */
     char qlines[5][512];
-    const int nq = wrap_lines(D.ask, fs, UI_FONT_BOLD, w - 40, qlines, 5);
+    const int nq = dash_wrap_lines(D.ask, fs, UI_FONT_BOLD, w - 40, qlines, 5);
     const float extra = (nq > 1 ? nq - 1 : 0) * (fs + 8);
     const float h = 230 + extra, x = (W - w) / 2, y = (H - h) / 2;
     ui_glow(W / 2, H / 2, w * 0.8f, ui_alpha(UI_GREEN, 0.18f));
@@ -3965,6 +4216,14 @@ static void folders(const char ***out, int *n)
     *out = v;
 }
 
+void dash_rescan(void)
+{
+    const char **fv;
+    int fn;
+    folders(&fv, &fn);
+    lib_scan(fv, fn);
+}
+
 /* A game started on its own that quit to the dashboard started this one
  * (win_main.c quit_to_dash) and waits for its first picture before it
  * goes, so the desktop doesn't show between the two: told once (#404). */
@@ -4079,6 +4338,8 @@ int dash_run(SDL_Window *win, const char *exe)
         dash_mu_sync();
     }
     while (!D.quit) {
+        /* the disc in a drive (#606): looked for while no game has the drive */
+        dash_disc_poll(child_running() || g_go.on || g_game_elsewhere);
         lib_set_busy(child_running());  /* the scan goes on while a game plays, gently */
         if (child_running()) {
             was_child = true;
@@ -4216,7 +4477,6 @@ int dash_run(SDL_Window *win, const char *exe)
         case SCR_MODS: scr_mods(); break;
         case SCR_STATES: scr_states(); break;
         case SCR_SETTINGS: scr_settings(); break;
-        case SCR_CONTROLS: scr_controls(); break;
         case SCR_PADMAP: scr_padmap(); break;
         case SCR_REMAP: scr_remap(); break;
         case SCR_STICKS: scr_sticks(); break;
@@ -4343,6 +4603,7 @@ int dash_run(SDL_Window *win, const char *exe)
 #ifdef XBASED_UWP
     dash_save_wait();
 #endif
+    dash_disc_shutdown();
     lib_shutdown();
     snd_shutdown();
     pad_forget();
@@ -4380,11 +4641,36 @@ static void scr_ingame(void)
     List l;
     const float lw = 520;
     /* its rows in sight, the quit ones among them */
-    const float rh = fminf(56, floorf((H - 236) / (both ? 10 : 9)));
+    const bool card = xd_is_arcade(&D.cur->g) && nc_card_present();
+    /* Test and Service together once the game is in its test mode (its
+     * input tests end that way only) */
+    const bool cab2 = xd_is_arcade(&D.cur->g) && (nc_chihiro_test_run() || nc_jvs_test_pressed());
+    const float rh =
+        fminf(56, floorf((H - 236) / ((both ? 8 : 7) + (xd_is_arcade(&D.cur->g) ? 2 : 0) + card + cab2)));
     list_begin(&l, (W - lw) / 2, 140, lw, H - 236, rh);
     if (list_row(&l, T(S_RESUME), NULL, NULL)) {
         g_ig_result = DASH_INGAME_RESUME;
         g_ig_done = true;
+    }
+    if (xd_is_arcade(&D.cur->g)) {
+        /* the cabinet's own buttons: the operator's menu, a service credit */
+        if (list_row(&l, T(S_ARC_TEST), NULL, NULL)) {
+            g_ig_result = DASH_INGAME_TEST;
+            g_ig_done = true;
+        }
+        if (list_row(&l, T(S_ARC_SERVICE), NULL, NULL)) {
+            g_ig_result = DASH_INGAME_SERVICE;
+            g_ig_done = true;
+        }
+        if (cab2 && list_row(&l, T(S_ARC_BOTH), NULL, NULL)) {
+            g_ig_result = DASH_INGAME_TEST_SERVICE;
+            g_ig_done = true;
+        }
+        /* a game with a card reader (it talked to one): player 1's card */
+        if (card && list_row(&l, T(nc_card_inside() ? S_ARC_CARD_OUT : S_ARC_CARD_IN), NULL, NULL)) {
+            g_ig_result = DASH_INGAME_CARD;
+            g_ig_done = true;
+        }
     }
     if (list_row(&l, T(S_SAVE_STATE), NULL, NULL)) {
         g_ig_saving = true;
@@ -4405,23 +4691,6 @@ static void scr_ingame(void)
         D.sel[SCR_GAME_SETTINGS] = 0;
         D.tab = 0;
         dash_push(SCR_GAME_SETTINGS);
-    }
-    if (list_row(&l, T(S_CONTROLS), NULL, NULL)) {
-        D.editing_game = false;
-        D.player = 0;
-        dash_push(SCR_PADMAP);
-    }
-    if (list_row(&l, T(S_GAME_CONTROLS), NULL, NULL)) {
-        /* this game's own, as on its page in the library: its buttons once
-         * Custom controls is on, its sticks and triggers (#404) */
-        D.editing_game = true;
-        D.player = 0;
-        D.sel[SCR_CONTROLS] = 0;
-        dash_push(SCR_CONTROLS);
-    }
-    if (list_row(&l, T(S_SETTINGS), NULL, NULL)) {
-        D.tab = 0;
-        dash_push(SCR_SETTINGS);
     }
     if (list_row(&l, T(S_RESTART), NULL, NULL)) {
         g_ig_result = DASH_INGAME_RESTART;
@@ -4509,6 +4778,11 @@ void dash_ingame_notice(const char *msg)
     snprintf(g_ig_notice, sizeof(g_ig_notice), "%s", msg ? msg : "");
 }
 
+uint32_t dash_seen_title(void)
+{
+    return D.cur && (g_game_running || D.editing_game) ? D.cur->g.title_id : 0;
+}
+
 int dash_ingame(SDL_Window *win, const char *key, const char *title, const char *frame_bmp, int *slot,
                 void (*live)(const struct Config *global, const struct Config *game))
 {
@@ -4536,6 +4810,7 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
     static LibGame game;
     memset(&game, 0, sizeof(game));
     snprintf(game.g.key, sizeof(game.g.key), "%s", key);
+    game.g.title_id = (uint32_t)strtoul(key, NULL, 16);    /* ("%08X.%u") */
     xd_clean_name(title, game.g.title, sizeof(game.g.title));
     D.cur = &game;
     game_cfg_path(&game, p, sizeof(p));
@@ -4641,7 +4916,6 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
         case SCR_INGAME: scr_ingame(); break;
         case SCR_INGAME_SLOTS: scr_ingame_slots(); break;
         case SCR_GAME_SETTINGS: scr_game_settings(); break;
-        case SCR_CONTROLS: scr_controls(); break;
         case SCR_PADMAP: scr_padmap(); break;
         case SCR_REMAP: scr_remap(); break;
         case SCR_STICKS: scr_sticks(); break;

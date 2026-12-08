@@ -52,7 +52,7 @@ static uint32_t in_word(const Nv2aVshInput *in)
         sw |= (uint32_t)(in->swizzle[i] & 3u) << (2 * i);
     }
     return ((uint32_t)in->type & 7u) | (in->index & 255u) << 3 | sw << 11 | (in->is_negated ? 1u << 19 : 0u) |
-           (in->is_relative ? 1u << 20 : 0u);
+           (in->type == NV2ART_CONTEXT && in->is_relative ? 1u << 20 : 0u);   /* (a constant's alone: vsh.c identity_swz) */
 }
 
 static uint32_t out_word(const Nv2aVshOutput *o)

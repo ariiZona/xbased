@@ -184,6 +184,11 @@ typedef struct NcThread {
     int boost;
     bool no_boost;
     int8_t saturation;              /* KeSetBasePriorityThread's +-16: +1, -1, else 0 */
+    /* The IRQL a thread waits at when it waited at DISPATCH_LEVEL or above
+     * (KTHREAD WaitIrql): the KPCR's while it waits is the other threads'
+     * and the idle loop's, which runs the DPCs, and it gets this one back
+     * when it runs again. 0: a wait at PASSIVE or APC level. */
+    uint8_t wait_irql;
     NcCpuContext ctx;
 } NcThread;
 

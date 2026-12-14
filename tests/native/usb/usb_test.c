@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 /* The MMIO and IRQ glue, stubbed (their headers need a POSIX host). */
 #define NATIVE_CORE_MMIO_H
@@ -304,6 +305,10 @@ int main(void)
     set_reg(0x18, HCCA);
     set_reg(0x10, INT_MIE | INT_WDH | INT_RHSC);
     set_reg(0x04, HCFS_OPERATIONAL | CTL_PLE | CTL_CLE | CTL_BLE);
+    /* The controllers NAK their first requests for 600 ms after a reset, as
+     * they power up on a console (native/dev/ohci.c BOOT_HOLD_NS), and this
+     * host driver has no retries: the console's boot takes that long too. */
+    usleep(700000);
     CHECK((reg(0x48) & 0xff) == ROOT_PORTS);
     /* The devices' power-up wait (ohci.c BOOT_HOLD_NS, #725): started with
      * the first start after the reset, then let go, so they answer the

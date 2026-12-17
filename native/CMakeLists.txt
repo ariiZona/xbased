@@ -230,7 +230,8 @@ if(EXISTS "${NC_GDOX}/include/gdox/optical.h" AND NOT XBASED_UWP)
     target_sources(nc_gdox PRIVATE "${NC_GDOX}/src/platform/usb_bot_windows.c")
     target_link_libraries(nc_gdox PRIVATE cfgmgr32 setupapi)
     target_compile_definitions(nc_gdox PUBLIC GDOX_HAS_LIBUSB=0)
-  elseif(EXISTS "${NC_DEPS}/libusb/libusb/libusb.h")
+  elseif(NOT APPLE AND EXISTS "${NC_DEPS}/libusb/libusb/libusb.h")
+    # (macOS: the stub; the libusb source and its config here are Linux's)
     # libusb (NC_DEPS/libusb, LGPL-2.1-or-later) built here, static and
     # without udev (third_party/libusb/config.h): no library of the
     # system's needed for it, GDOX's 1.0.27 calls there on any distribution

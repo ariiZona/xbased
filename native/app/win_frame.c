@@ -1756,6 +1756,14 @@ void nc_frame_fork(bool fullscreen, bool fs60)
     (void)fs60;
 }
 
+void nc_frame_watch(void)
+{
+}
+
+void nc_frame_pass_on(void)
+{
+}
+
 void *nc_frame_get(const char *title, bool fullscreen, bool fs60)
 {
     (void)title;
@@ -1794,15 +1802,24 @@ void nc_frame_toggle_fullscreen(void *frame)
     (void)frame;
 }
 
+void nc_frame_set_fullscreen(void *frame, bool fullscreen, bool fs60)
+{
+    (void)frame;
+    (void)fullscreen;
+    (void)fs60;
+}
+
 bool nc_frame_minimized(void *frame)
 {
     (void)frame;
     return false;
 }
 
-void nc_frame_close(void *frame)
+void nc_frame_close(void *frame, void *to, int code)
 {
     (void)frame;
+    (void)to;
+    (void)code;
 }
 
 #else /* ------------------------------------------------------------ Linux: X11 */
